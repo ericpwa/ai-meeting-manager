@@ -54,7 +54,7 @@ def render_sidebar(repo: MeetingRepository) -> bool:
             )
             if entered_pass != required_passcode:
                 st.warning("請輸入正確的內部工作區通行碼以存取會議記錄。")
-                is_unlocked = False
+                return False
             else:
                 st.success("✅ 工作區已解鎖")
             st.divider()

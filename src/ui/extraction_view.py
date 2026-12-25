@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import streamlit as st
 
 from src.repositories.meeting_repo import MeetingRepository
@@ -14,7 +15,7 @@ from src.schemas.models import (
     SMARTGoalModel,
 )
 from src.services.ai_service import extract_meeting_from_transcript, transcribe_audio
-from src.services.governance import audit_meeting_extraction, classify_action_traffic_light
+from src.services.governance import audit_meeting_extraction, classify_action_traffic_light, validate_done_transition
 from src.services.meeting_template_service import (
     STANDARD_COLUMNS,
     generate_meeting_template_csv,
@@ -40,6 +41,32 @@ SAMPLE_TRANSCRIPT_TEMPLATE = """會議名稱：2026 Q4 跨部門 AI 客服知識
 
 陳建宏 (產品總監)：另外還有一項「跨部門異常回饋雙週通報機制」，請產品部與客服部共同推進，但目前還沒決定誰是唯一當責人 A，截止日期與具體的佐證格式也還沒定案，請系統先幫我們列進待辦並標示管理缺口！
 """
+
+
+def _stamp(text: str, kind: str) -> str:
+    return hashlib.sha256((kind + "\0" + text.strip()).encode()).hexdigest()
+
+
+def _check_meeting(value: MeetingExtractionSchema, *, fresh=False) -> MeetingExtractionSchema:
+    # AI suggestions and typed evidence never constitute verification.
+    checked = MeetingExtractionSchema.model_validate(value.model_dump())
+    ids = set()
+    if not checked.title.strip():
+        raise ValueError("會議標題不可空白")
+    for item in checked.action_items:
+        if not item.task_title.strip() or not item.id.strip() or item.id.strip() in ids:
+            raise ValueError("任務標題或編號缺漏、重複，已攔截")
+        ids.add(item.id.strip())
+        if fresh:
+            item.qcdt.evidence_verified = False
+            item.qcdt.evidence_audit_feedback = ""
+            if item.status == "Done":
+                item.status = "Pending"
+        if item.status == "Done":
+            valid, _ = validate_done_transition(item, item.status, item.qcdt.evidence_submitted)
+            if not valid or not item.qcdt.evidence_verified:
+                raise ValueError("新任務請先儲存為待辦，再到歷史會議提交佐證並完成稽核。")
+    return MeetingExtractionSchema.model_validate(audit_meeting_extraction(checked).model_dump())
 
 
 def render_extraction_view(repo: MeetingRepository) -> None:
@@ -183,16 +210,17 @@ def render_extraction_view(repo: MeetingRepository) -> None:
                 with st.spinner("正在透過 Gemini 2.5 Flash 多模態引擎轉譯音訊內容..."):
                     audio_bytes = uploaded_audio.getvalue()
                     mime_type = uploaded_audio.type or "audio/mp3"
-                    transcribed, _, msg = transcribe_audio(
+                    transcribed, real_audio, msg = transcribe_audio(
                         audio_bytes=audio_bytes,
                         mime_type=mime_type,
                         filename=uploaded_audio.name,
                     )
-                    if transcribed:
+                    if transcribed and real_audio:
+                        st.session_state["textarea_audio_transcript"] = transcribed
                         st.session_state["draft_transcript_text"] = transcribed
                         st.success(msg)
                     else:
-                        st.error(msg)
+                        st.error("未取得真實轉譯，已停止套入模擬內容。")
 
         transcript_text = st.text_area(
             "Stage 1 音訊轉譯逐字稿結果（可於執行 Stage 2 結構化萃取前人工校對）",
@@ -210,19 +238,34 @@ def render_extraction_view(repo: MeetingRepository) -> None:
         type="primary",
         key="btn_execute_extraction",
     ):
+        st.session_state.pop("latest_extracted_meeting", None)
+        for key in list(st.session_state):
+            if key.startswith(("ext_", "edit_ext_")):
+                st.session_state.pop(key)
         current_text = st.session_state.get("draft_transcript_text", "").strip()
         if not current_text:
             st.warning("⚠️ 請先輸入、貼上或上傳會議逐字稿內容（可點擊「📋 載入測試逐字稿範本」快速體驗）。")
         else:
             with st.spinner("🤖 AI 正在萃取會議摘要、決策、待辦事項並執行 RACI / SMART / QCD+T 管理缺口稽核..."):
                 extracted, used_gemini, status_msg = extract_meeting_from_transcript(current_text)
-                st.session_state["latest_extracted_meeting"] = extracted.model_dump()
+                try:
+                    checked = _check_meeting(extracted, fresh=True)
+                except ValueError:
+                    st.error("G2 已攔截空白或重複的會議任務，請核對後重新萃取。")
+                    return
+                st.session_state["extraction_stamp"] = _stamp(current_text, source_type)
+                st.session_state["latest_extracted_meeting"] = checked.model_dump()
                 st.session_state["latest_extraction_msg"] = status_msg
                 st.session_state["latest_extraction_used_gemini"] = used_gemini
                 st.session_state["latest_extraction_source_type"] = source_type
 
     # 若已有萃取結果，顯示互動預覽、管理缺口警示與儲存表單
     if "latest_extracted_meeting" in st.session_state:
+        if st.session_state.get("extraction_stamp") != _stamp(transcript_text, source_type):
+            st.session_state.pop("latest_extracted_meeting", None)
+            st.warning("G1 逐字稿或來源已變更，舊結果已隔離。請重新萃取。")
+            return
+        st.caption("G1 來源已鎖定 · G2 重新檢查與人工校對 · G3 儲存後讀回。新任務需獨立稽核才可結案。")
         st.divider()
         msg = st.session_state.get("latest_extraction_msg", "")
         if st.session_state.get("latest_extraction_used_gemini"):
@@ -420,7 +463,7 @@ def _render_extraction_preview_and_save(
                     delivery_milestone=q_deliv.strip(),
                     truthfulness_req=q_truth.strip(),
                     evidence_submitted=q_ev_sub.strip(),
-                    evidence_verified=bool(item.qcdt.evidence_verified or (t_status == "Done" and q_ev_sub.strip())),
+                    evidence_verified=False,
                     evidence_audit_feedback=item.qcdt.evidence_audit_feedback,
                 ),
             )
@@ -436,12 +479,28 @@ def _render_extraction_preview_and_save(
             key_decisions=[d.strip() for d in decisions_str.splitlines() if d.strip()],
             action_items=updated_action_items,
         )
+        try:
+            datetime.date.fromisoformat(final_schema.meeting_date)
+            final_schema = _check_meeting(final_schema)
+        except ValueError:
+            st.error("G2 已攔截。請核對日期、任務編號；待辦須經歷史會議佐證稽核才可結案。")
+            return
+        if not raw_transcript.strip() or st.session_state.get("extraction_stamp") != _stamp(raw_transcript, source_type):
+            st.error("G1 來源不符，請重新萃取。")
+            return
+        expected = final_schema.model_dump()
         saved_record = repo.save_meeting(
             meeting=final_schema,
             raw_transcript=raw_transcript,
             source_type=source_type,
         )
         st.session_state.pop("latest_extracted_meeting", None)
+        actual = repo.get_meeting_by_id(saved_record.id)
+        if (actual is None or actual.raw_transcript != raw_transcript or actual.source_type != source_type
+                or any(getattr(actual, key) != getattr(final_schema, key) for key in expected)
+                or final_schema.model_dump() != expected):
+            st.error("G3 寫入後讀回不一致。請先進歷史會議核對，避免重複儲存。")
+            return
         st.success(
             f"🎉 會議記錄「{saved_record.title}」已成功存入資料庫（共 {len(saved_record.action_items)} 項 RACI/SMART/QCD+T 任務）！請切換至「📚 歷史會議管理」或「📊 全域行動方案追蹤看板」檢視。"
         )

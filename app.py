@@ -36,10 +36,15 @@ def main() -> None:
 
     # 初始化雙模儲存引擎並確保預載跨部門範例會議資料
     repo = MeetingRepository()
-    repo.ensure_sample_data_if_empty()
 
     # 渲染側邊欄 (BYOK 金鑰管理 + 儲存狀態 + 工作區通行碼檢查)
     is_unlocked = render_sidebar(repo)
+
+    if not is_unlocked:
+        st.info("🔒 請先於左側邊欄輸入正確的「企業內部工作區通行碼」以檢視與管理會議記錄。")
+        return
+
+    repo.ensure_sample_data_if_empty()
 
     # 頁面主標題與企業漸層商務橫幅 (Hero Header Card)
     meetings_list = repo.list_meetings()
@@ -51,10 +56,6 @@ def main() -> None:
         total_meetings=len(meetings_list),
         total_actions=total_actions_cnt,
     )
-
-    if not is_unlocked:
-        st.info("🔒 請先於左側邊欄輸入正確的「企業內部工作區通行碼」以檢視與管理會議記錄。")
-        return
 
     # 六大核心功能工作台 Tabs
     tab_extract, tab_history, tab_tracker, tab_notify, tab_deploy, tab_guide = st.tabs(
