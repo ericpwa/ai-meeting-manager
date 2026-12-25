@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import json
 import streamlit as st
 
 from src.repositories.meeting_repo import MeetingRepository
@@ -18,6 +19,7 @@ from src.services.ai_service import extract_meeting_from_transcript, transcribe_
 from src.services.governance import audit_meeting_extraction, classify_action_traffic_light, validate_done_transition
 from src.services.meeting_template_service import (
     STANDARD_COLUMNS,
+    try_parse_structured_template_text,
     generate_meeting_template_csv,
     generate_meeting_template_md,
     generate_meeting_template_txt,
@@ -67,6 +69,52 @@ def _check_meeting(value: MeetingExtractionSchema, *, fresh=False) -> MeetingExt
             if not valid or not item.qcdt.evidence_verified:
                 raise ValueError("新任務請先儲存為待辦，再到歷史會議提交佐證並完成稽核。")
     return MeetingExtractionSchema.model_validate(audit_meeting_extraction(checked).model_dump())
+
+
+def _template_draft(text: str, kind: str, stamp: str) -> bytes:
+    """Local-only review. No model client, repository writes or notifications."""
+    if not text.strip() or _stamp(text, kind) != stamp:
+        raise ValueError("G1")
+    parsed = try_parse_structured_template_text(text)
+    if parsed is None or not parsed.action_items:
+        raise ValueError("G1")
+    audited = _check_meeting(parsed, fresh=True)
+    for task in audited.action_items:
+        if task.task_title.strip() not in text or task.id not in text:
+            raise ValueError("G2")
+    canonical = audited.model_dump(mode="json")
+    result = {"status": "DRAFT_FOR_REVIEW", "source": stamp, "meeting": canonical}
+    raw = json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2).encode()
+    check = json.loads(raw)
+    recovered = MeetingExtractionSchema.model_validate(check["meeting"])
+    if (check != result or _check_meeting(recovered).model_dump(mode="json") != canonical
+            or any(t.qcdt.evidence_verified or t.status == "Done" for t in recovered.action_items)):
+        raise ValueError("G3")
+    return raw
+
+
+def _review_template(text: str, kind: str) -> None:
+    state = st.session_state
+    stamp = _stamp(text, kind)
+    if st.button("檢查公版並下載待審稿（不呼叫模型、不存入資料庫）", key="review_template_only"):
+        state["template_review_stamp"] = stamp
+        state.pop("latest_extracted_meeting", None)
+    if "template_review_stamp" not in state:
+        return
+    if state["template_review_stamp"] != stamp:
+        state.pop("template_review_stamp", None)
+        st.info("來源已變更，舊公版下載已撤下。")
+        return
+    try:
+        raw = _template_draft(text, kind, stamp)
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        state.pop("template_review_stamp", None)
+        st.warning("已攔截。請載入標準輸入公版，並核對任務名稱與編號。")
+        return
+    count = len(json.loads(raw)["meeting"]["action_items"])
+    st.success(f"G1 公版來源已核對 · G2 已重建 {count} 項待辦 · G3 JSON 讀回一致。未呼叫 AI，未寫入會議。")
+    st.download_button("下載公版待審稿 (.json)", raw, "meeting-review.json", "application/json",
+                       key="download_review_only")
 
 
 def render_extraction_view(repo: MeetingRepository) -> None:
@@ -232,6 +280,7 @@ def render_extraction_view(repo: MeetingRepository) -> None:
         st.session_state["draft_transcript_text"] = transcript_text
         source_type = "audio"
 
+    _review_template(transcript_text, source_type)
     # 執行 AI 結構化萃取按鈕
     if st.button(
         "🚀 執行 AI 結構化萃取 (Gemini Structured Outputs + RACI/SMART/QCD+T 稽核)",
@@ -239,6 +288,7 @@ def render_extraction_view(repo: MeetingRepository) -> None:
         key="btn_execute_extraction",
     ):
         st.session_state.pop("latest_extracted_meeting", None)
+        st.session_state.pop("template_review_stamp", None)
         for key in list(st.session_state):
             if key.startswith(("ext_", "edit_ext_")):
                 st.session_state.pop(key)
@@ -264,6 +314,10 @@ def render_extraction_view(repo: MeetingRepository) -> None:
         if st.session_state.get("extraction_stamp") != _stamp(transcript_text, source_type):
             st.session_state.pop("latest_extracted_meeting", None)
             st.warning("G1 逐字稿或來源已變更，舊結果已隔離。請重新萃取。")
+            return
+        if (not st.session_state.get("latest_extraction_used_gemini")
+                and transcript_text.strip() != SAMPLE_TRANSCRIPT_TEMPLATE.strip()):
+            st.warning("規則備援可能含示範資料，已隔離並禁止寫入。請改用標準公版，或人工核對來源。")
             return
         st.caption("G1 來源已鎖定 · G2 重新檢查與人工校對 · G3 儲存後讀回。新任務需獨立稽核才可結案。")
         st.divider()
