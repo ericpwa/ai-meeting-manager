@@ -178,8 +178,10 @@ def annotate_duplicate_tasks(rows: list[dict[str, Any]]) -> list[dict[str, Any]]
 
 def render_tracker_view(repo: MeetingRepository) -> None:
     """渲染跨會議全域行動方案追蹤看板."""
-    st.markdown("### 📊 跨會議「全域行動方案追蹤看板 (Global Action Tracker)」")
+    practice = st.session_state.get("_workspace_mode") == "practice"
+    st.markdown("### 📊 本次練習的行動方案追蹤" if practice else "### 📊 跨會議「全域行動方案追蹤看板 (Global Action Tracker)」")
     st.caption(
+        "只列出這個分頁暫存的範例會議與待辦，不會讀取其他使用者或企業資料。" if practice else
         "彙整企業所有會議之待辦事項，以 **四色燈號預警（紅/黃/藍/綠燈）**、**風險／日期智慧排序**、**RACI 當責歸屬**、**SMART 目標層級** 與 **QCD+T 真實性佐證** 進行跨部門治理監控。"
     )
 
@@ -380,9 +382,9 @@ def render_tracker_view(repo: MeetingRepository) -> None:
     with col_dl:
         csv_bytes = df.to_csv(index=False).encode("utf-8-sig")
         st.download_button(
-            "📥 匯出全域追蹤報表 (CSV)",
+            "📥 匯出本次練習報表 (CSV)" if practice else "📥 匯出全域追蹤報表 (CSV)",
             data=csv_bytes,
-            file_name=f"global_action_tracker_{today_iso}.csv",
+            file_name=f"practice_tracker_{today_iso}.csv" if practice else f"global_action_tracker_{today_iso}.csv",
             mime="text/csv",
             key="btn_dl_global_csv",
         )

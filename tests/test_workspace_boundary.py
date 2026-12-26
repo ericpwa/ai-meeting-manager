@@ -97,3 +97,15 @@ def test_configured_secret_and_guest_transition(env,monkeypatch):
     a.run()
     assert not a.exception and not a.tabs and not Path(folder).exists()
     assert not env.exists()
+
+def test_practice_provenance_and_ui(env):
+    a=opened()
+    press(a,'btn_load_structured_template')
+    press(a,'btn_execute_extraction')
+    assert a.session_state["latest_extraction_used_gemini"] is False
+    assert "未呼叫生成模型" in a.session_state["latest_extraction_msg"]
+    assert "btn_save_extracted_meeting" in [b.key for b in a.button]
+    messages = " ".join(i.value for i in [*a.caption, *a.markdown, *a.info])
+    assert "彙整企業所有會議" not in messages and "左側邊欄重新載入" not in messages
+    assert "本次練習的行動方案追蹤" in messages
+    assert "100% 零失真" not in messages

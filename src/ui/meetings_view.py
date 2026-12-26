@@ -97,7 +97,7 @@ def render_meetings_view(repo: MeetingRepository) -> None:
     )
 
     if not filtered_meetings:
-        st.info("查無符合篩選條件的會議記錄。您可調整篩選條件或由左側邊欄重新載入範例會議。")
+        st.info("本次練習沒有符合條件的會議。可在「公版與待審稿」載入標準公版、萃取後儲存。" if st.session_state.get("_workspace_mode")=="practice" else "查無符合篩選條件的會議記錄。您可調整篩選條件或由左側邊欄重新載入範例會議。")
         return
 
     st.markdown(f"共找到 **{len(filtered_meetings)}** 場會議記錄：")

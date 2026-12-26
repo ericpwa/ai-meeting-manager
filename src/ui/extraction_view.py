@@ -131,7 +131,8 @@ def render_extraction_view(repo: MeetingRepository) -> None:
     with st.container(border=True):
         st.markdown("##### 📥 下載「會議輸入格式公版」(`.xlsx` / `.csv` / `.txt` / `.md`)")
         st.caption(
-            f"📌 **制式公版欄位**：`{'`、`'.join(STANDARD_COLUMNS[:9])}`、`Q/C/T`、`備註/記錄` 等（填寫後上傳或貼上，即可 100% 零失真傳遞至 Tab 2、Tab 3 追蹤看板與 Tab 4 催辦中心）。"
+            f"📌 **制式公版欄位**：`{'`、`'.join(STANDARD_COLUMNS[:9])}`、`Q/C/T`、`備註/記錄` 等。"
+            + ("練習區僅能載入內建公版，無法回傳檔案。" if practice else "填妥公版並匯入後，請在儲存前核對欄位。")
         )
         tpl_c1, tpl_c2, tpl_c3, tpl_c4 = st.columns(4)
         with tpl_c1:
@@ -247,7 +248,7 @@ def render_extraction_view(repo: MeetingRepository) -> None:
     else:
         st.info(
             "💡 **音訊兩階段可控工作流**：\n"
-            "1. **Stage 1 (音訊轉譯)**：上傳音訊檔後點擊「轉譯音訊為逐字稿」，由 Gemini 2.5 Flash 多模態引擎免費轉出逐字稿。\n"
+            "1. **Stage 1 (音訊轉譯)**：上傳音訊檔後點擊「轉譯音訊為逐字稿」，需先啟用模型，轉譯可能產生費用。\n"
             "2. **Stage 2 (校對與結構化萃取)**：檢視或微調轉出之逐字稿（如修正專有名詞或人名），再執行 RACI/SMART/QCD+T 結構化萃取。"
         )
         uploaded_audio = st.file_uploader(
@@ -302,10 +303,10 @@ def render_extraction_view(repo: MeetingRepository) -> None:
                 st.session_state.pop(key)
         current_text = st.session_state.get("draft_transcript_text", "").strip()
         if not current_text:
-            st.warning("⚠️ 請先輸入、貼上或上傳會議逐字稿內容（可點擊「📋 載入測試逐字稿範本」快速體驗）。")
+            st.warning("請先載入標準公版或測試逐字稿範本。" if practice else "⚠️ 請先輸入、貼上或上傳會議逐字稿內容（可點擊「📋 載入測試逐字稿範本」快速體驗）。")
         else:
-            with st.spinner("🤖 AI 正在萃取會議摘要、決策、待辦事項並執行 RACI / SMART / QCD+T 管理缺口稽核..."):
-                extracted, used_gemini, status_msg = extract_meeting_from_transcript(current_text)
+            with st.spinner("正在萃取會議摘要、決策、待辦事項並執行 RACI / SMART / QCD+T 管理缺口稽核..."):
+                extracted, used_gemini, status_msg = extract_meeting_from_transcript(current_text, api_key="" if practice else None)
                 try:
                     checked = _check_meeting(extracted, fresh=True)
                 except ValueError:
@@ -324,7 +325,8 @@ def render_extraction_view(repo: MeetingRepository) -> None:
             st.warning("G1 逐字稿或來源已變更，舊結果已隔離。請重新萃取。")
             return
         if (not st.session_state.get("latest_extraction_used_gemini")
-                and transcript_text.strip() != SAMPLE_TRANSCRIPT_TEMPLATE.strip()):
+                and transcript_text.strip() != SAMPLE_TRANSCRIPT_TEMPLATE.strip()
+                and try_parse_structured_template_text(transcript_text.strip()) is None):
             st.warning("規則備援可能含示範資料，已隔離並禁止寫入。請改用標準公版，或人工核對來源。")
             return
         st.caption("G1 來源已鎖定 · G2 重新檢查與人工校對 · G3 儲存後讀回。新任務需獨立稽核才可結案。")
@@ -354,17 +356,17 @@ def _render_extraction_preview_and_save(
     source_type: str,
 ) -> None:
     """渲染 AI 萃取結果預覽、RACI/SMART/QCD+T 缺口檢視與入庫確認介面."""
-    st.markdown("### 📊 AI 結構化萃取與管理治理預覽（確認或微調後儲存）")
+    st.markdown("### 📊 結構化萃取與管理治理預覽（確認或微調後儲存）")
 
     # 統計管理缺口
     total_gaps = sum(len(item.governance_gaps) for item in extraction.action_items)
     if total_gaps > 0:
         st.warning(
-            f"🚨 **AI 主動治理稽核警示**：在 {len(extraction.action_items)} 項待辦事項中偵測到 **{total_gaps} 項管理缺口** "
+            f"🚨 **治理稽核警示**：在 {len(extraction.action_items)} 項待辦事項中偵測到 **{total_gaps} 項管理缺口** "
             "（例如缺少唯一最終當責者 A、未明確設定期限或未定義可驗證證據 T）。您可於下方直接補齊，或帶缺口標記存入資料庫追蹤。"
         )
     else:
-        st.success("✅ **AI 治理稽核通過**：所有待辦事項均具備唯一最終當責者 (A)、SMART 指標與 QCD+T 驗收佐證定義！")
+        st.success("✅ **治理欄位檢查通過**：所有待辦事項均具備唯一最終當責者 (A)、SMART 指標與 QCD+T 驗收佐證定義！")
 
     col_meta1, col_meta2 = st.columns([2, 1])
     with col_meta1:

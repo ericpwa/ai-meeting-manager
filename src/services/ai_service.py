@@ -296,8 +296,8 @@ def extract_meeting_from_transcript(
         assert isinstance(audited_tpl, MeetingExtractionSchema)
         return (
             audited_tpl,
-            True,
-            f"🎯 已識別為「標準輸入格式公版」，精準萃取 {len(audited_tpl.action_items)} 項待辦事項並完成 RACI / SMART / QCD+T 治理查核（100% 欄位對齊追蹤看板與催辦中心）！",
+            False,
+            f"已用本地規則解析「標準輸入格式公版」，取得 {len(audited_tpl.action_items)} 項待辦。未呼叫生成模型，請核對內容再儲存。",
         )
 
     resolved_key = (api_key if api_key is not None else get_gemini_api_key()).strip()

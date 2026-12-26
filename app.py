@@ -49,7 +49,7 @@ def _workspace():
     if state.get("_workspace_mode") == "practice" and required:
         _clear_workspace()
         st.rerun()
-    st.sidebar.caption("工作區隔離 · DD 2026.12.26")
+    st.sidebar.caption("工作區隔離 · DD 2026.12.26 R2")
     if not required:
         state["_workspace_mode"] = "practice"
         st.title("🛡️ AI 會議記錄管理 Web App")
