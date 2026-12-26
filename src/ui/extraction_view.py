@@ -119,15 +119,17 @@ def _review_template(text: str, kind: str) -> None:
 
 def render_extraction_view(repo: MeetingRepository) -> None:
     """渲染會議輸入與 AI 結構化萃取工作台."""
-    st.markdown("### 🎙️ 新增會議記錄 & AI 結構化治理萃取")
-    st.caption(
-        "支援 **(1) 直接貼上會議逐字稿或公版文本**、**(2) 上傳「輸入格式公版」或會議檔 (`.xlsx` / `.csv` / `.txt` / `.md`)**、或 **(3) 上傳會議音訊檔（兩階段轉譯＋結構化萃取）**。"
-        "AI 引擎將自動依循 **RACI + SMART + QCD+T** 框架精準萃取並無縫傳遞至歷史會議、全域追蹤看板與主動催辦中心。"
-    )
+    practice = st.session_state.get("_workspace_mode") == "practice"
+    if practice:
+        st.markdown("### 會議公版練習")
+        st.caption("載入標準輸入公版範本後，可先檢查待審稿，再用本地規則練習萃取與追蹤。請勿輸入真實資料。")
+    else:
+        st.markdown("### 🎙️ 新增會議記錄 & AI 結構化治理萃取")
+        st.caption("可直接貼上文字、匯入公版或上傳音訊。模型預設關閉，請確認資料與費用授權。")
 
     # 新增：標準「輸入格式公版」下載專區 (xlsx / csv / txt / md)
     with st.container(border=True):
-        st.markdown("##### 📥 下載「會議輸入格式公版」(`.xlsx` / `.csv` / `.txt` / `.md`) — 讓 AI 100% 精準對齊所有管理欄位")
+        st.markdown("##### 📥 下載「會議輸入格式公版」(`.xlsx` / `.csv` / `.txt` / `.md`)")
         st.caption(
             f"📌 **制式公版欄位**：`{'`、`'.join(STANDARD_COLUMNS[:9])}`、`Q/C/T`、`備註/記錄` 等（填寫後上傳或貼上，即可 100% 零失真傳遞至 Tab 2、Tab 3 追蹤看板與 Tab 4 催辦中心）。"
         )
@@ -165,7 +167,7 @@ def render_extraction_view(repo: MeetingRepository) -> None:
                 key="btn_dl_meeting_tpl_txt",
             )
 
-    input_mode = st.radio(
+    input_mode = "📝 公版" if practice else st.radio(
         "選擇會議資料輸入方式",
         options=[
             "📝 貼上會議逐字稿文本",
@@ -206,6 +208,7 @@ def render_extraction_view(repo: MeetingRepository) -> None:
             height=240,
             placeholder="請在此貼上會議逐字稿、討論紀錄，或貼上『標準輸入格式公版 (.txt/.md)』內容...",
             key="textarea_direct_transcript",
+            disabled=practice,
         )
         st.session_state["draft_transcript_text"] = transcript_text
         source_type = "text"
@@ -280,10 +283,15 @@ def render_extraction_view(repo: MeetingRepository) -> None:
         st.session_state["draft_transcript_text"] = transcript_text
         source_type = "audio"
 
+    if practice and transcript_text.strip() not in ("", SAMPLE_TRANSCRIPT_TEMPLATE.strip(), generate_meeting_template_txt().decode("utf-8").strip()):
+        for key in ("template_review_stamp","latest_extracted_meeting","extraction_stamp"):
+            st.session_state.pop(key,None)
+        st.warning("練習區只接受內建範例，請重新載入公版。舊下載已撤下。")
+        return
     _review_template(transcript_text, source_type)
     # 執行 AI 結構化萃取按鈕
     if st.button(
-        "🚀 執行 AI 結構化萃取 (Gemini Structured Outputs + RACI/SMART/QCD+T 稽核)",
+        "以本地規則萃取練習公版" if practice else "🚀 執行 AI 結構化萃取 (Gemini Structured Outputs + RACI/SMART/QCD+T 稽核)",
         type="primary",
         key="btn_execute_extraction",
     ):
@@ -523,7 +531,9 @@ def _render_extraction_preview_and_save(
             )
             updated_action_items.append(updated_item)
 
-    if st.button("💾 確認無誤並儲存至資料庫 (meetings 表 + JSONB)", type="primary", key="btn_save_extracted_meeting"):
+    practice = st.session_state.get("_workspace_mode") == "practice"
+    save_label = "儲存到本次練習（與企業資料隔離）" if practice else "💾 確認無誤並儲存至資料庫 (meetings 表 + JSONB)"
+    if st.button(save_label, type="primary", key="btn_save_extracted_meeting"):
         final_schema = MeetingExtractionSchema(
             title=edited_title.strip() or extraction.title,
             meeting_date=edited_date.strip() or datetime.date.today().isoformat(),
@@ -554,6 +564,9 @@ def _render_extraction_preview_and_save(
                 or any(getattr(actual, key) != getattr(final_schema, key) for key in expected)
                 or final_schema.model_dump() != expected):
             st.error("G3 寫入後讀回不一致。請先進歷史會議核對，避免重複儲存。")
+            return
+        if practice:
+            st.success(f"已讀回本次練習的 {len(saved_record.action_items)} 項待辦。未存入企業資料庫。")
             return
         st.success(
             f"🎉 會議記錄「{saved_record.title}」已成功存入資料庫（共 {len(saved_record.action_items)} 項 RACI/SMART/QCD+T 任務）！請切換至「📚 歷史會議管理」或「📊 全域行動方案追蹤看板」檢視。"

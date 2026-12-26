@@ -9,7 +9,12 @@
 
 from __future__ import annotations
 
+import hmac
+import secrets
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import streamlit as st
+from src.config import get_workspace_passcode
 
 from src.config import get_gemini_model
 from src.repositories.meeting_repo import MeetingRepository
@@ -23,6 +28,65 @@ from src.ui.theme import inject_corporate_theme, render_corporate_hero_header
 from src.ui.tracker_view import render_tracker_view
 
 
+def _clear_workspace():
+    temp = st.session_state.pop("_practice_store", None)
+    st.session_state.clear()
+    if temp is not None:
+        temp.cleanup()
+
+
+def _workspace():
+    """Authorize before creating a repository or reading integration settings."""
+    required = get_workspace_passcode()
+    state = st.session_state
+    if "_workspace_mode" not in state and len(state):
+        # Never carry an old (pre-isolation) session across a hot upgrade.
+        _clear_workspace()
+        st.rerun()
+    if state.get("_workspace_mode") == "team" and not required:
+        _clear_workspace()
+        st.rerun()
+    if state.get("_workspace_mode") == "practice" and required:
+        _clear_workspace()
+        st.rerun()
+    st.sidebar.caption("工作區隔離 · DD 2026.12.26")
+    if not required:
+        state["_workspace_mode"] = "practice"
+        st.title("🛡️ AI 會議記錄管理 Web App")
+        st.info("獨立練習區｜未設定企業通行碼，共用資料庫、組織名冊、模型及對外通知均關閉。只可使用範例資料。")
+        st.sidebar.info("本分頁使用獨立暫存。結束練習會清除這份練習資料。")
+        if st.sidebar.button("結束練習並清除暫存",key="finish_practice"):
+            _clear_workspace()
+            st.rerun()
+        if "_practice_store" not in state:
+            state["_practice_store"] = TemporaryDirectory(prefix="meeting-practice-")
+        folder = state["_practice_store"]
+        return MeetingRepository(db_path=Path(folder.name)/"practice.db", force_local=True)
+    state.setdefault("_workspace_mode","locked")
+    st.sidebar.header("🔒 企業內部工作區驗證")
+    if state.get("_workspace_mode") != "team":
+        with st.sidebar.form("unlock_workspace",clear_on_submit=True):
+            code=st.text_input("輸入內部工作區通行碼",type="password",key="ui_workspace_passcode_input")
+            submitted=st.form_submit_button("解鎖工作區")
+        if submitted:
+            if hmac.compare_digest(code.encode(), required.encode()):
+                _clear_workspace()
+                state["_workspace_mode"]="team"
+                state["_salt"]=secrets.token_bytes(32)
+                state["_authorization"]=hmac.digest(state["_salt"], required.encode(), "sha256")
+                st.rerun()
+            st.sidebar.warning("未解鎖。請核對通行碼。")
+        st.info("🔒 工作區已鎖定。請先於側欄完成驗證。")
+        return None
+    if not hmac.compare_digest(state.get("_authorization",b""), hmac.digest(state.get("_salt",b""),required.encode(),"sha256")):
+        _clear_workspace()
+        st.rerun()
+    if st.sidebar.button("鎖定並清除工作階段",key="lock_workspace"):
+        _clear_workspace()
+        st.rerun()
+    return MeetingRepository()
+
+
 def main() -> None:
     st.set_page_config(
         page_title="AI 會議記錄管理 Web App | INPOWER 銓泰環能科技 · RACI · SMART · QCD+T",
@@ -34,14 +98,20 @@ def main() -> None:
     # 注入『INPOWER 銓泰環能科技』藍白灰企業色 ＋ 霓虹微光四色燈號 ＋ 玻璃擬態卡片全域主題
     inject_corporate_theme()
 
-    # 初始化雙模儲存引擎並確保預載跨部門範例會議資料
-    repo = MeetingRepository()
-
-    # 渲染側邊欄 (BYOK 金鑰管理 + 儲存狀態 + 工作區通行碼檢查)
-    is_unlocked = render_sidebar(repo)
-
-    if not is_unlocked:
-        st.info("🔒 請先於左側邊欄輸入正確的「企業內部工作區通行碼」以檢視與管理會議記錄。")
+    repo = _workspace()
+    if repo is None:
+        return
+    if st.session_state["_workspace_mode"] == "practice":
+        # No team views, notification controls or infrastructure tools.
+        tab_input, tab_history, tab_tasks = st.tabs(["公版與待審稿", "本次練習紀錄", "本次練習追蹤"])
+        with tab_input:
+            render_extraction_view(repo)
+        with tab_history:
+            render_meetings_view(repo)
+        with tab_tasks:
+            render_tracker_view(repo)
+        return
+    if not render_sidebar(repo):
         return
 
     repo.ensure_sample_data_if_empty()

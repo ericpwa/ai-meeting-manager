@@ -41,47 +41,22 @@ def render_sidebar(repo: MeetingRepository) -> bool:
 
         st.divider()
 
-        # 1. 選用之企業工作區通行碼保護
-        required_passcode = get_workspace_passcode()
+        if st.session_state.get("_workspace_mode") != "team" or not get_workspace_passcode():
+            return False
+        st.success("工作區已解鎖")
         is_unlocked = True
-        if required_passcode:
-            st.markdown("### 🔒 企業內部工作區驗證")
-            entered_pass = st.text_input(
-                "輸入內部工作區通行碼",
-                type="password",
-                key="ui_workspace_passcode_input",
-                help="系統管理員已於環境變數設定 WORKSPACE_PASSCODE，請輸入通行碼解鎖。",
-            )
-            if entered_pass != required_passcode:
-                st.warning("請輸入正確的內部工作區通行碼以存取會議記錄。")
-                return False
-            else:
-                st.success("✅ 工作區已解鎖")
-            st.divider()
-
-        # 2. 資安鐵律：BYOK (Bring Your Own Key) 動態金鑰管理
-        st.markdown("### 🔑 資安與 BYOK 金鑰中心")
-        current_gemini_key = get_gemini_api_key()
-        if current_gemini_key:
-            if is_valid_gemini_key_format(current_gemini_key):
-                key_label = get_gemini_key_type_label(current_gemini_key)
-                st.success(f"Gemini API Key 已就緒 ({key_label}：`{mask_secret(current_gemini_key)}`)")
-            else:
-                st.warning(
-                    f"⚠️ 偵測到非標準格式金鑰 (`{mask_secret(current_gemini_key)}`)。支援 `AQ...` 授權金鑰與 `AIza...` / `Alza...` 流量金鑰，系統將自動啟用本地規則備援以確保零中斷。"
-                )
+        st.markdown("### 🔑 BYOK 與費用防護")
+        def _reset_consent():
+            st.session_state["allow_meeting_generation"] = False
+        st.text_input("Google Gemini API Key（可選）", type="password",
+                      key="byok_gemini_api_key", on_change=_reset_consent)
+        st.checkbox("允許使用 Gemini，可能發生費用", key="allow_meeting_generation", value=False)
+        if not st.session_state["allow_meeting_generation"]:
+            st.info("模型預設關閉，僅使用本地規則。")
+        elif get_gemini_api_key():
+            st.success("Gemini 已啟用，未測試連線。")
         else:
-            st.info("尚未於 `.env` / `st.secrets` 偵測到 Gemini Key，可於下方動態注入 (BYOK) 或使用本地規則引擎體驗。")
-
-        byok_gemini = st.text_input(
-            "🔑 Google Gemini API Key (BYOK — 支援 AQ 與 AIza/Alza)",
-            value=st.session_state.get("byok_gemini_api_key", ""),
-            type="password",
-            placeholder="貼上 AQ... 或 AIza... / Alza... 金鑰 (僅存於當前記憶體)",
-            help="資安鐵律：支援 Google 最新 AQ 開頭授權金鑰與 AIza / Alza 開頭流量金鑰，動態注入之金鑰僅保存在當前瀏覽器記憶體中。",
-        )
-        if byok_gemini.strip():
-            st.session_state["byok_gemini_api_key"] = byok_gemini.strip()
+            st.info("未提供模型金鑰，僅使用本地規則。")
 
         active_model = get_gemini_model()
         default_model_idx = SUPPORTED_GEMINI_MODELS.index(active_model) if active_model in SUPPORTED_GEMINI_MODELS else 0

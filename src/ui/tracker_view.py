@@ -200,54 +200,55 @@ def render_tracker_view(repo: MeetingRepository) -> None:
     k6.metric("🛡️ 治理健康度", f"{metrics['governance_health_rate']}%")
 
     # 2. 批量匯入「部門名稱」與「與會人員」快捷面板
-    with st.expander("👥 批量匯入「部門名稱」與「與會人員」名冊（支援上傳 .xlsx / .csv / .md，自動擴充下方 A / R / 部門篩選選單）", expanded=False):
-        imp_c1, imp_c2 = st.columns([2.2, 1.8])
-        with imp_c1:
-            tracker_roster_file = st.file_uploader(
-                "選擇包含『部門名稱』與『與會人員』之檔案 (.xlsx, .csv, .md)",
-                type=["xlsx", "csv", "md"],
-                key="tracker_roster_uploader",
-            )
-            if tracker_roster_file is not None:
-                if st.button("🚀 立即匯入並同步至篩選選單", type="primary", key="btn_tracker_import_roster"):
-                    depts_in, persons_in, msg = parse_organization_upload(
-                        tracker_roster_file.getvalue(),
-                        tracker_roster_file.name,
+    if st.session_state.get("_workspace_mode") == "team":
+        with st.expander("👥 批量匯入「部門名稱」與「與會人員」名冊（支援上傳 .xlsx / .csv / .md，自動擴充下方 A / R / 部門篩選選單）", expanded=False):
+            imp_c1, imp_c2 = st.columns([2.2, 1.8])
+            with imp_c1:
+                tracker_roster_file = st.file_uploader(
+                    "選擇包含『部門名稱』與『與會人員』之檔案 (.xlsx, .csv, .md)",
+                    type=["xlsx", "csv", "md"],
+                    key="tracker_roster_uploader",
+                )
+                if tracker_roster_file is not None:
+                    if st.button("🚀 立即匯入並同步至篩選選單", type="primary", key="btn_tracker_import_roster"):
+                        depts_in, persons_in, msg = parse_organization_upload(
+                            tracker_roster_file.getvalue(),
+                            tracker_roster_file.name,
+                        )
+                        if depts_in or persons_in:
+                            repo.save_org_directory(depts_in, persons_in, merge=True)
+                            st.success(msg)
+                            st.rerun()
+                        else:
+                            st.warning(msg)
+            with imp_c2:
+                st.markdown("**📥 下載標準匯入範本檔**")
+                st.caption(f"目前名冊共納管：**{len(org_depts)} 個部門**、**{len(org_persons)} 位與會人員**")
+                dl1, dl2, dl3 = st.columns(3)
+                with dl1:
+                    st.download_button(
+                        "📊 .xlsx 範本",
+                        data=generate_sample_roster_xlsx(),
+                        file_name="org_roster_template.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        key="dl_tpl_xlsx_trk",
                     )
-                    if depts_in or persons_in:
-                        repo.save_org_directory(depts_in, persons_in, merge=True)
-                        st.success(msg)
-                        st.rerun()
-                    else:
-                        st.warning(msg)
-        with imp_c2:
-            st.markdown("**📥 下載標準匯入範本檔**")
-            st.caption(f"目前名冊共納管：**{len(org_depts)} 個部門**、**{len(org_persons)} 位與會人員**")
-            dl1, dl2, dl3 = st.columns(3)
-            with dl1:
-                st.download_button(
-                    "📊 .xlsx 範本",
-                    data=generate_sample_roster_xlsx(),
-                    file_name="org_roster_template.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    key="dl_tpl_xlsx_trk",
-                )
-            with dl2:
-                st.download_button(
-                    "📄 .csv 範本",
-                    data=generate_sample_roster_csv(),
-                    file_name="org_roster_template.csv",
-                    mime="text/csv",
-                    key="dl_tpl_csv_trk",
-                )
-            with dl3:
-                st.download_button(
-                    "📝 .md 範本",
-                    data=generate_sample_roster_md(),
-                    file_name="org_roster_template.md",
-                    mime="text/markdown",
-                    key="dl_tpl_md_trk",
-                )
+                with dl2:
+                    st.download_button(
+                        "📄 .csv 範本",
+                        data=generate_sample_roster_csv(),
+                        file_name="org_roster_template.csv",
+                        mime="text/csv",
+                        key="dl_tpl_csv_trk",
+                    )
+                with dl3:
+                    st.download_button(
+                        "📝 .md 範本",
+                        data=generate_sample_roster_md(),
+                        file_name="org_roster_template.md",
+                        mime="text/markdown",
+                        key="dl_tpl_md_trk",
+                    )
 
     st.divider()
 

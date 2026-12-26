@@ -52,10 +52,6 @@ def _get_st_secret(key: str) -> str:
     try:
         import streamlit as st
 
-        secrets_toml = PROJECT_ROOT / ".streamlit" / "secrets.toml"
-        home_secrets_toml = Path.home() / ".streamlit" / "secrets.toml"
-        if not secrets_toml.exists() and not home_secrets_toml.exists():
-            return ""
         if hasattr(st, "secrets") and key in st.secrets:
             val = st.secrets[key]
             return str(val).strip() if val is not None else ""
@@ -67,6 +63,8 @@ def _get_st_secret(key: str) -> str:
 def get_config_value(key: str, default: str = "", session_key: str | None = None) -> str:
     """依優先序讀取設定值：Session BYOK -> 環境變數 (.env) -> st.secrets -> default."""
     state = _get_st_session_state()
+    if _has_streamlit_context() and state.get("_workspace_mode") != "team":
+        return default
     lookup_session_key = session_key or f"byok_{key.lower()}"
     if lookup_session_key in state and str(state[lookup_session_key]).strip():
         return str(state[lookup_session_key]).strip()
@@ -139,6 +137,8 @@ def build_genai_clients(api_key: str) -> list[tuple[Any, str]]:
 
 def get_gemini_api_key() -> str:
     """取得 Google Gemini API Key (支援 .env / st.secrets / Sidebar BYOK)."""
+    if _has_streamlit_context() and not _get_st_session_state().get("allow_meeting_generation", False):
+        return ""
     return get_config_value("GEMINI_API_KEY", default="", session_key="byok_gemini_api_key")
 
 
@@ -170,8 +170,8 @@ def is_supabase_configured() -> bool:
 
 
 def get_workspace_passcode() -> str:
-    """取得選用之企業內部工作區通行碼 (若未設定則為空字串，代表直接開放內部共享)."""
-    return get_config_value("WORKSPACE_PASSCODE", default="")
+    """Trust only the server configuration. A blank value never authorizes shared access."""
+    return os.getenv("WORKSPACE_PASSCODE","").strip() or _get_st_secret("WORKSPACE_PASSCODE")
 
 
 def get_webhook_url() -> str:

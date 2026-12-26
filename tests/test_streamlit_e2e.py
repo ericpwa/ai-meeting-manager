@@ -24,14 +24,18 @@ def test_streamlit_app_end_to_end(tmp_path: Path, monkeypatch) -> None:
 
     app_path = Path(__file__).resolve().parent.parent / "app.py"
     at = AppTest.from_file(str(app_path), default_timeout=30)
+    monkeypatch.setenv("WORKSPACE_PASSCODE", "local-test-only")
     at.run()
+    assert not at.tabs and not test_db.exists()
+    at.text_input(key="ui_workspace_passcode_input").set_value("local-test-only")
+    next(b for b in at.button if b.label=="解鎖工作區").click().run()
 
     # 1. 確保首次啟動無任何未捕捉之例外錯誤，且 6 張全域 KPI 指標卡正常渲染
     assert len(at.exception) == 0, f"Streamlit 渲染發生例外：{at.exception}"
     assert any("AI 會議記錄管理 Web App" in t.value for t in at.title)
     assert len(at.metric) >= 6
-    # 驗證側邊欄對於 AQ 開頭授權金鑰與 AIza/Alza 開頭流量金鑰均顯示綠色就緒狀態
-    assert any("Gemini API Key 已就緒" in s.value for s in at.sidebar.success)
+    assert not at.checkbox(key="allow_meeting_generation").value
+    assert any("模型預設關閉" in s.value for s in at.sidebar.info)
 
     # 2. 測試在 Tab 1 點擊「📑 載入標準輸入公版範本」並執行精準萃取與入庫
     btn_load_tpl = at.button(key="btn_load_structured_template")
@@ -61,7 +65,11 @@ def test_streamlit_action_item_evidence_closed_loop_and_tracker(tmp_path: Path, 
 
     app_path = Path(__file__).resolve().parent.parent / "app.py"
     at = AppTest.from_file(str(app_path), default_timeout=30)
+    monkeypatch.setenv("WORKSPACE_PASSCODE", "local-test-only")
     at.run()
+    assert not at.tabs and not test_db.exists()
+    at.text_input(key="ui_workspace_passcode_input").set_value("local-test-only")
+    next(b for b in at.button if b.label=="解鎖工作區").click().run()
     assert len(at.exception) == 0
 
     # 針對第一場範例會議之進行中任務 ACT-102 (尚未填寫佐證)

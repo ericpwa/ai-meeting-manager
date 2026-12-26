@@ -166,7 +166,7 @@ def render_deployment_view(repo: MeetingRepository) -> None:
     c1.metric("🔑 Gemini API", "已就緒" if g_key else "待注入 (BYOK)", mask_secret(g_key))
     c2.metric("🗄️ 資料庫引擎", "Supabase 雲端" if is_supabase_configured() else "SQLite 本地備援", "JSONB Ready")
     c3.metric("🔔 催辦 Webhook", "已綁定" if wh_url else "Dry-Run 模擬", mask_secret(wh_url))
-    c4.metric("🔒 工作區保護", "通行碼已啟用" if passcode else "內部開放共享", "Phase 1 模式")
+    c4.metric("🔒 工作區保護", "通行碼已啟用" if passcode else "獨立練習區", "Phase 1 模式")
 
     if st.button("🩺 立即執行系統自我查核 (Run Live Self-Check)", type="primary", key="btn_run_live_diagnostics"):
         diag_rows = run_live_system_diagnostics(repo)
@@ -242,7 +242,7 @@ def render_deployment_view(repo: MeetingRepository) -> None:
             '# 選填：LINE Messaging API 官方推播（0 元輕用量每月 200 則免費；未填亦可直接用 0 元無上限 LINE 一鍵分享）\n'
             'LINE_CHANNEL_ACCESS_TOKEN = ""\n'
             'LINE_TARGET_ID = ""\n\n'
-            '# 選填：企業內部工作區通行碼（留空代表免密碼共享）\n'
+            '# 啟用企業共用資料時必填：工作區通行碼（留空僅可使用獨立練習區）\n'
             'WORKSPACE_PASSCODE = ""\n'
         )
         st.code(secrets_template, language="toml")
