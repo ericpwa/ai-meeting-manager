@@ -23,6 +23,7 @@ from src.services.governance import (
     compute_governance_metrics,
     get_taiwan_today,
     parse_flexible_date,
+    normalize_date_str,
 )
 from src.services.org_directory_service import (
     generate_sample_roster_csv,
@@ -281,7 +282,7 @@ def render_tracker_view(repo: MeetingRepository) -> None:
                     "_item_index": item_idx,
                     "燈號預警": traffic_light,
                     "🩺 治理與逾期狀態": gov_status,
-                    "會議日期": m.meeting_date,
+                    "會議日期": normalize_date_str(m.meeting_date) or m.meeting_date,
                     "來源會議": m.title,
                     "任務編號": act.id,
                     "待辦事項名稱": act.task_title,
@@ -558,7 +559,7 @@ def _render_edit_and_cleanup_panel(
                         {
                             "🗑️ 勾選刪除": False,
                             "重複偵測": f"⚠️ 疑似重複會議 (共 {cnt} 場)" if cnt > 1 else "正常",
-                            "會議日期": m.meeting_date,
+                            "會議日期": normalize_date_str(m.meeting_date) or m.meeting_date,
                             "來源會議名稱": m.title,
                             "任務筆數": len(m.action_items),
                             "來源類型": m.source_type,
@@ -585,7 +586,7 @@ def _render_edit_and_cleanup_panel(
                 if sel_m_indices:
                     total_sub_tasks = sum(len(meetings[i].action_items) for i in sel_m_indices)
                     m_preview = [
-                        f"- 📅 `{meetings[i].meeting_date}` **{meetings[i].title}**（含 {len(meetings[i].action_items)} 項任務）"
+                        f"- 📅 `{normalize_date_str(meetings[i].meeting_date) or meetings[i].meeting_date}` **{meetings[i].title}**（含 {len(meetings[i].action_items)} 項任務）"
                         for i in sel_m_indices
                     ]
                     st.warning(

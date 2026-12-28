@@ -2,8 +2,7 @@
 
 支援：
 1. Supabase Cloud 模式：當設定 `SUPABASE_URL` 與 `SUPABASE_KEY` 時，直連 Supabase `meetings` 資料表 (JSONB 儲存待辦事項與決策)。
-2. Local SQLite 自動備援模式：未設定雲端憑證或網路受限時，自動切換至本地 SQLite (`data/local_meetings.db`)，
-   提供 100% 結構相容之 JSON 欄位存取，確保 0 元方案開箱即用與全自動測試閉環。
+2. 本機 SQLite 僅供明確選擇的本機或練習工作區。雲端無法存取時停止，禁止以本機資料取代。
 """
 
 from __future__ import annotations
@@ -312,6 +311,10 @@ def get_sample_meetings() -> list[MeetingRecord]:
     return [audit_meeting_extraction(m1), audit_meeting_extraction(m2), audit_meeting_extraction(m3)]  # type: ignore[list-item]
 
 
+class CloudStorageError(RuntimeError):
+    """Only user-safe, non-sensitive messages may cross the UI boundary."""
+
+
 class MeetingRepository:
     """雙模會議記錄儲存庫：自動協調 Supabase Cloud 與 Local SQLite."""
 
@@ -324,24 +327,23 @@ class MeetingRepository:
         self._init_storage()
 
     def _init_storage(self) -> None:
-        """初始化本地 SQLite 表結構，並嘗試連線 Supabase (若已設定)."""
-        self._init_sqlite()
-        if not self.force_local and is_supabase_configured():
-            try:
-                from supabase import create_client
-
-                url, key = get_supabase_credentials()
-                self._supabase_client = create_client(url, key)
-                # 執行輕量探測查詢確認資料表可存取
-                self._supabase_client.table("meetings").select("id").limit(1).execute()
-                self._active_mode = "supabase"
-                self._last_error = ""
-            except Exception as exc:
-                self._supabase_client = None
-                self._active_mode = "sqlite"
-                self._last_error = f"Supabase 連線或資料表探測失敗，已自動切換本地 SQLite 備援：{exc}"
-        else:
-            self._active_mode = "sqlite"
+        """Cloud failures are never interpreted as a new local installation."""
+        if self.force_local:
+            self._init_sqlite()
+            return
+        url, key = get_supabase_credentials()
+        if not url and not key:
+            self._init_sqlite()
+            return
+        if not is_supabase_configured() or not url.startswith("https://"):
+            raise CloudStorageError("雲端連線設定不完整，請管理員檢查原有設定。")
+        try:
+            from supabase import create_client
+            self._supabase_client = create_client(url, key)
+            self._supabase_client.table("meetings").select("id").limit(1).execute()
+            self._active_mode = "supabase"
+        except Exception:
+            raise CloudStorageError("無法連上原雲端資料庫，請稍後重試或檢查存取權限。") from None
 
     def _get_sqlite_conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path))
@@ -390,6 +392,8 @@ class MeetingRepository:
 
     def ensure_sample_data_if_empty(self) -> int:
         """若目前資料庫無任何會議記錄，自動載入 3 筆跨部門範例會議."""
+        if self.is_cloud_mode:
+            return 0
         existing = self.list_meetings()
         if not existing:
             return self.seed_sample_meetings(force=False)
@@ -397,6 +401,8 @@ class MeetingRepository:
 
     def seed_sample_meetings(self, force: bool = True) -> int:
         """寫入或重置系統預載之跨部門範例會議資料."""
+        if self.is_cloud_mode:
+            return 0
         samples = get_sample_meetings()
         count = 0
         for sample in samples:
@@ -468,12 +474,14 @@ class MeetingRepository:
 
         row_dict = self._record_to_row_dict(record)
 
-        if self._active_mode == "supabase" and self._supabase_client is not None:
+        if self.is_cloud_mode:
             try:
-                self._supabase_client.table("meetings").upsert(row_dict).execute()
-                return self._row_to_record(row_dict)
-            except Exception as exc:
-                self._last_error = f"Supabase 寫入失敗，自動同步寫入本地 SQLite：{exc}"
+                result = self._supabase_client.table("meetings").upsert(row_dict).execute()
+                if not result.data or result.data[0]["id"] != row_dict["id"]:
+                    raise ValueError("No confirmed row")
+                return self._row_to_record(result.data[0])
+            except Exception:
+                raise CloudStorageError("無法確認雲端寫入結果。請先重新查詢，避免重複儲存。") from None
 
         with self._get_sqlite_conn() as conn:
             conn.execute(
@@ -518,13 +526,12 @@ class MeetingRepository:
 
     def get_meeting_by_id(self, meeting_id: str) -> MeetingRecord | None:
         """依 ID 查詢單筆會議記錄."""
-        if self._active_mode == "supabase" and self._supabase_client is not None:
+        if self.is_cloud_mode:
             try:
                 resp = self._supabase_client.table("meetings").select("*").eq("id", meeting_id).limit(1).execute()
-                if resp.data:
-                    return self._row_to_record(resp.data[0])
-            except Exception as exc:
-                self._last_error = f"Supabase 讀取失敗：{exc}"
+                return self._row_to_record(resp.data[0]) if resp.data else None
+            except Exception:
+                raise CloudStorageError("雲端紀錄暫時無法讀取。") from None
 
         with self._get_sqlite_conn() as conn:
             cur = conn.execute("SELECT * FROM meetings WHERE id = ?", (meeting_id,))
@@ -542,14 +549,13 @@ class MeetingRepository:
         """查詢歷史會議記錄，支援關鍵字搜尋、部門篩選與待辦事項狀態篩選."""
         records: list[MeetingRecord] = []
 
-        if self._active_mode == "supabase" and self._supabase_client is not None:
+        if self.is_cloud_mode:
             try:
                 resp = self._supabase_client.table("meetings").select("*").order("meeting_date", desc=True).execute()
-                records = [self._row_to_record(r) for r in (resp.data or [])]
-            except Exception as exc:
-                self._last_error = f"Supabase 查詢失敗，改讀本地 SQLite：{exc}"
-
-        if not records:
+                records = [self._row_to_record(r) for r in resp.data]
+            except Exception:
+                raise CloudStorageError("雲端歷史紀錄暫時無法讀取，請先檢查連線及權限。") from None
+        else:
             with self._get_sqlite_conn() as conn:
                 cur = conn.execute("SELECT * FROM meetings ORDER BY meeting_date DESC, updated_at DESC")
                 rows = cur.fetchall()
@@ -778,18 +784,17 @@ class MeetingRepository:
         if not meeting_id or meeting_id == ORG_DIRECTORY_RECORD_ID:
             return False
 
-        deleted_cloud = False
-        if self._active_mode == "supabase" and self._supabase_client is not None:
+        if self.is_cloud_mode:
             try:
-                self._supabase_client.table("meetings").delete().eq("id", meeting_id).execute()
-                deleted_cloud = True
-            except Exception as exc:
-                self._last_error = f"Supabase 刪除失敗：{exc}"
+                result = self._supabase_client.table("meetings").delete().eq("id", meeting_id).execute()
+                return bool(result.data and result.data[0]["id"] == meeting_id)
+            except Exception:
+                raise CloudStorageError("無法確認雲端刪除結果，請先重新查詢。") from None
 
         with self._get_sqlite_conn() as conn:
             cur = conn.execute("DELETE FROM meetings WHERE id = ?", (meeting_id,))
             conn.commit()
-            return deleted_cloud or (cur.rowcount > 0)
+            return cur.rowcount > 0
 
     def delete_action_items_by_keys(
         self,

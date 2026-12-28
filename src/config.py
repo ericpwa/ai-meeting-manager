@@ -156,11 +156,27 @@ def get_candidate_gemini_models(preferred: str | None = None) -> list[str]:
     return [primary] + [m for m in SUPPORTED_GEMINI_MODELS if m != primary]
 
 
+def _server_database() -> tuple[str, str]:
+    def configured(key: str) -> str:
+        return os.environ.get(key, "").strip() or _get_st_secret(key)
+    return configured("SUPABASE_URL"), configured("SUPABASE_KEY")
+
+
+def server_database_present() -> bool:
+    """Configuration presence only. Do not connect or return secrets before unlock."""
+    return any(_server_database())
+
+
 def get_supabase_credentials() -> tuple[str, str]:
-    """取得 Supabase (URL, Key) 憑證組合."""
-    url = get_config_value("SUPABASE_URL", default="", session_key="byok_supabase_url")
-    key = get_config_value("SUPABASE_KEY", default="", session_key="byok_supabase_key")
-    return url, key
+    """Use one complete source. Never forward a server key to a user-supplied URL."""
+    state = _get_st_session_state()
+    if _has_streamlit_context() and state.get("_workspace_mode") != "team":
+        return "", ""
+    server = _server_database()
+    if any(server):
+        return server
+    return (str(state.get("byok_supabase_url", "")).strip(),
+            str(state.get("byok_supabase_key", "")).strip())
 
 
 def is_supabase_configured() -> bool:

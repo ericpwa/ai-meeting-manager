@@ -56,7 +56,7 @@ def test_lock_and_configuration_loss(env,monkeypatch):
     assert len(a.tabs)>=6
     monkeypatch.setenv("WORKSPACE_PASSCODE","")
     a.run()
-    assert not a.exception and a.session_state["_workspace_mode"]=="practice"
+    assert not a.exception and a.session_state["_workspace_mode"]=="locked" and not a.tabs
     assert "lock_workspace" not in [x.key for x in a.button]
     assert "_authorization" not in a.session_state
 
@@ -67,6 +67,9 @@ def test_no_passcode_two_visitors_isolated(env,monkeypatch):
     monkeypatch.setenv("SUPABASE_URL","https://example.invalid")
     monkeypatch.setenv("WORKSPACE_PASSCODE","  ")
     a,b=opened(),opened()
+    for visitor in (a,b):
+        assert not visitor.tabs and not env.exists() and "_practice_store" not in visitor.session_state
+        press(visitor,"start_practice")
     def db(ui):
         return Path(ui.session_state["_practice_store"].name) / "practice.db"
     one,two=db(a),db(b)
@@ -88,10 +91,13 @@ def test_no_passcode_two_visitors_isolated(env,monkeypatch):
     assert not env.exists()
     press(a,"finish_practice")
     assert not one.exists() and two.exists() and not env.exists()
+    assert not a.tabs and "_practice_store" not in a.session_state
+    press(a,"start_practice")
     assert db(a)!=one and not a.session_state.get("draft_transcript_text")
 
 def test_configured_secret_and_guest_transition(env,monkeypatch):
     a=opened()
+    press(a,'start_practice')
     folder=a.session_state['_practice_store'].name
     monkeypatch.setenv("WORKSPACE_PASSCODE",secrets.token_urlsafe(24))
     a.run()
@@ -100,6 +106,7 @@ def test_configured_secret_and_guest_transition(env,monkeypatch):
 
 def test_practice_provenance_and_ui(env):
     a=opened()
+    press(a,'start_practice')
     press(a,'btn_load_structured_template')
     press(a,'btn_execute_extraction')
     assert a.session_state["latest_extraction_used_gemini"] is False

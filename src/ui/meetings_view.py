@@ -9,7 +9,7 @@ import streamlit as st
 from src.repositories.meeting_repo import MeetingRepository
 from src.schemas.models import ActionItem, MeetingRecord
 from src.services.ai_service import audit_action_evidence
-from src.services.governance import classify_action_traffic_light
+from src.services.governance import classify_action_traffic_light, normalize_date_str
 from src.ui.theme import render_action_governance_strip
 
 
@@ -17,7 +17,7 @@ def _export_meeting_markdown(meeting: MeetingRecord) -> str:
     """將單場會議匯出為結構化管理報告 Markdown."""
     lines = [
         f"# 📌 {meeting.title}",
-        f"- **會議日期**：{meeting.meeting_date}",
+        f"- **會議日期**：{normalize_date_str(meeting.meeting_date) or meeting.meeting_date}",
         f"- **參與部門**：{', '.join(meeting.departments)}",
         f"- **出席人員**：{', '.join(meeting.attendees)}",
         "",
@@ -97,7 +97,7 @@ def render_meetings_view(repo: MeetingRepository) -> None:
     )
 
     if not filtered_meetings:
-        st.info("本次練習沒有符合條件的會議。可在「公版與待審稿」載入標準公版、萃取後儲存。" if st.session_state.get("_workspace_mode")=="practice" else "查無符合篩選條件的會議記錄。您可調整篩選條件或由左側邊欄重新載入範例會議。")
+        st.info("本次練習沒有符合條件的會議。可在「公版與待審稿」載入標準公版、萃取後儲存。" if st.session_state.get("_workspace_mode")=="practice" else "查無符合條件的會議。請先清除搜尋條件，並確認工作區及資料來源。")
         return
 
     st.markdown(f"共找到 **{len(filtered_meetings)}** 場會議記錄：")
@@ -112,7 +112,7 @@ def render_meetings_view(repo: MeetingRepository) -> None:
         total_cnt = len(meeting.action_items)
         gap_cnt = sum(len(a.governance_gaps) for a in meeting.action_items)
 
-        badge_str = f"📅 {meeting.meeting_date} ｜ 🎯 完成度 {done_cnt}/{total_cnt}"
+        badge_str = f"📅 {normalize_date_str(meeting.meeting_date) or meeting.meeting_date} ｜ 🎯 完成度 {done_cnt}/{total_cnt}"
         if gap_cnt > 0:
             badge_str += f" ｜ ⚠️ {gap_cnt} 項治理缺口待補齊"
         else:
@@ -132,7 +132,7 @@ def render_meetings_view(repo: MeetingRepository) -> None:
                 st.download_button(
                     "📥 匯出 Markdown 報告",
                     data=md_export.encode("utf-8"),
-                    file_name=f"meeting_{meeting.meeting_date}_{meeting.id[:6]}.md",
+                    file_name=f"meeting_{normalize_date_str(meeting.meeting_date) or meeting.meeting_date}_{meeting.id[:6]}.md",
                     mime="text/markdown",
                     key=f"dl_md_{meeting.id}",
                 )
@@ -140,7 +140,7 @@ def render_meetings_view(repo: MeetingRepository) -> None:
                 st.download_button(
                     "📥 匯出 JSON 結構檔",
                     data=json_export.encode("utf-8"),
-                    file_name=f"meeting_{meeting.meeting_date}_{meeting.id[:6]}.json",
+                    file_name=f"meeting_{normalize_date_str(meeting.meeting_date) or meeting.meeting_date}_{meeting.id[:6]}.json",
                     mime="application/json",
                     key=f"dl_json_{meeting.id}",
                 )

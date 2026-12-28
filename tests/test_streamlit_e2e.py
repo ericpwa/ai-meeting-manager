@@ -18,7 +18,7 @@ def test_streamlit_app_end_to_end(tmp_path: Path, monkeypatch) -> None:
     """執行 Streamlit AppTest 端到端自動化 UI 測試."""
     test_db = tmp_path / "e2e_ui_test.db"
     monkeypatch.setenv("LOCAL_DB_PATH", str(test_db))
-    monkeypatch.setenv("SUPABASE_URL", "offline-test")
+    monkeypatch.setenv("SUPABASE_URL", "")
     monkeypatch.setenv("SUPABASE_KEY", "")
     monkeypatch.setenv("GEMINI_API_KEY", "AQ.DummyTestAuthKeyForCI1234567890")
 
@@ -60,7 +60,7 @@ def test_streamlit_action_item_evidence_closed_loop_and_tracker(tmp_path: Path, 
     """驗證 Tab 2 待辦事項 Done 狀態之 T (成果佐證) 卡控與 Tab 3 全域追蹤看板篩選互動."""
     test_db = tmp_path / "e2e_tracker_test.db"
     monkeypatch.setenv("LOCAL_DB_PATH", str(test_db))
-    monkeypatch.setenv("SUPABASE_URL", "offline-test")
+    monkeypatch.setenv("SUPABASE_URL", "")
     monkeypatch.setenv("SUPABASE_KEY", "")
 
     app_path = Path(__file__).resolve().parent.parent / "app.py"

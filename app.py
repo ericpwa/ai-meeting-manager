@@ -3,7 +3,7 @@
 核心特色：
 - 整合 RACI 責任歸屬模型、SMART 四階目標管理與自訂 QCD+T (Quality, Cost, Delivery, Truthfulness/Evidence) 框架
 - 支援 `.env` / `st.secrets` 自動讀取與側邊欄 BYOK (Bring Your Own Key) 動態金鑰注入
-- 雙模資料庫引擎：Supabase (PostgreSQL + JSONB + RLS) 雲端優先 ＋ 本地 SQLite 自動降級備援
+- 雙模資料庫引擎：Supabase (PostgreSQL + JSONB + RLS) 雲端優先 ＋ 本地 SQLite 獨立運作
 - 支援貼上逐字稿、上傳 `.txt`/`.md` 與音訊檔兩階段多模態轉譯及 Gemini Structured Outputs (Pydantic) 萃取
 """
 
@@ -14,10 +14,8 @@ import secrets
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import streamlit as st
-from src.config import get_workspace_passcode
-
-from src.config import get_gemini_model
-from src.repositories.meeting_repo import MeetingRepository
+from src.config import get_workspace_passcode, get_gemini_model, get_config_value, server_database_present
+from src.repositories.meeting_repo import MeetingRepository, CloudStorageError
 from src.ui.deployment_view import render_deployment_view
 from src.ui.extraction_view import render_extraction_view
 from src.ui.guide_view import render_guide_view
@@ -36,55 +34,69 @@ def _clear_workspace():
 
 
 def _workspace():
-    """Authorize before creating a repository or reading integration settings."""
+    """Explicit front door. No repository, model, or enterprise data before authorization."""
     required = get_workspace_passcode()
     state = st.session_state
-    if "_workspace_mode" not in state and len(state):
-        # Never carry an old (pre-isolation) session across a hot upgrade.
+    mode = state.get("_workspace_mode")
+    if (mode is None and len(state)) or (mode and state.get("_entry_version") != 3):
         _clear_workspace()
         st.rerun()
-    if state.get("_workspace_mode") == "team" and not required:
-        _clear_workspace()
-        st.rerun()
-    if state.get("_workspace_mode") == "practice" and required:
-        _clear_workspace()
-        st.rerun()
-    st.sidebar.caption("工作區隔離 · DD 2026.12.26 R2")
-    if not required:
-        state["_workspace_mode"] = "practice"
-        st.title("🛡️ AI 會議記錄管理 Web App")
-        st.info("獨立練習區｜未設定企業通行碼，共用資料庫、組織名冊、模型及對外通知均關閉。只可使用範例資料。")
-        st.sidebar.info("本分頁使用獨立暫存。結束練習會清除這份練習資料。")
-        if st.sidebar.button("結束練習並清除暫存",key="finish_practice"):
+    state["_entry_version"] = 3
+    state.setdefault("_workspace_mode", "locked")
+    st.sidebar.caption("企業工作區 · 2026.12.28 R3")
+
+    if mode == "team":
+        expected = hmac.digest(state.get("_salt", b""), required.encode(), "sha256")
+        if not required or not hmac.compare_digest(state.get("_authorization", b""), expected):
+            _clear_workspace()
+            st.rerun()
+        if st.sidebar.button("鎖定並清除工作階段", key="lock_workspace"):
+            _clear_workspace()
+            st.rerun()
+        if not server_database_present() and not get_config_value("LOCAL_DB_PATH"):
+            raise CloudStorageError("找不到企業資料庫設定。請管理員核對原站的 Supabase 設定。")
+        return MeetingRepository()
+
+    st.title("🛡️ AI 會議記錄管理 Web App")
+    if mode == "practice":
+        if required:
+            _clear_workspace()
+            st.rerun()
+        st.info("獨立練習區｜只使用範例，不會載入或變更企業紀錄。")
+        if st.button("結束練習並返回企業入口", key="finish_practice"):
             _clear_workspace()
             st.rerun()
         if "_practice_store" not in state:
             state["_practice_store"] = TemporaryDirectory(prefix="meeting-practice-")
         folder = state["_practice_store"]
-        return MeetingRepository(db_path=Path(folder.name)/"practice.db", force_local=True)
-    state.setdefault("_workspace_mode","locked")
-    st.sidebar.header("🔒 企業內部工作區驗證")
-    if state.get("_workspace_mode") != "team":
-        with st.sidebar.form("unlock_workspace",clear_on_submit=True):
-            code=st.text_input("輸入內部工作區通行碼",type="password",key="ui_workspace_passcode_input")
-            submitted=st.form_submit_button("解鎖工作區")
-        if submitted:
-            if hmac.compare_digest(code.encode(), required.encode()):
-                _clear_workspace()
-                state["_workspace_mode"]="team"
-                state["_salt"]=secrets.token_bytes(32)
-                state["_authorization"]=hmac.digest(state["_salt"], required.encode(), "sha256")
-                st.rerun()
-            st.sidebar.warning("未解鎖。請核對通行碼。")
-        st.info("🔒 工作區已鎖定。請先於側欄完成驗證。")
+        return MeetingRepository(db_path=Path(folder.name) / "practice.db", force_local=True)
+
+    st.subheader("企業工作區｜歷史會議與行動追蹤")
+    if not required:
+        st.warning("企業工作區尚未設定通行碼，歷史會議尚未載入。這個畫面不代表紀錄已刪除。")
+        st.write("管理員請至 Streamlit 的 Settings → Secrets，在頂層新增 WORKSPACE_PASSCODE，"
+                 "保留原有資料庫設定。儲存後重新整理本頁。請勿將金鑰或通行碼貼入對話。")
+        if st.button("重新檢查工作區設定", key="recheck"):
+            st.rerun()
+        st.divider()
+        if st.button("僅使用範例，進入獨立練習區", key="start_practice"):
+            state["_workspace_mode"] = "practice"
+            st.rerun()
         return None
-    if not hmac.compare_digest(state.get("_authorization",b""), hmac.digest(state.get("_salt",b""),required.encode(),"sha256")):
-        _clear_workspace()
-        st.rerun()
-    if st.sidebar.button("鎖定並清除工作階段",key="lock_workspace"):
-        _clear_workspace()
-        st.rerun()
-    return MeetingRepository()
+    st.caption("解鎖後，請選「2. 歷史會議檢索」或「3. 全域行動方案追蹤看板」。查閱紀錄不需要 AI 金鑰。")
+    with st.form("unlock_workspace", clear_on_submit=True):
+        code = st.text_input("輸入內部工作區通行碼", type="password", key="ui_workspace_passcode_input", max_chars=512)
+        submitted = st.form_submit_button("解鎖工作區", type="primary")
+    if submitted:
+        if hmac.compare_digest(code.encode(), required.encode()):
+            _clear_workspace()
+            state["_entry_version"] = 3
+            state["_workspace_mode"] = "team"
+            state["_salt"] = secrets.token_bytes(32)
+            state["_authorization"] = hmac.digest(state["_salt"], required.encode(), "sha256")
+            st.rerun()
+        st.warning("未解鎖。請核對通行碼。")
+    return None
 
 
 def main() -> None:
@@ -98,6 +110,16 @@ def main() -> None:
     # 注入『INPOWER 銓泰環能科技』藍白灰企業色 ＋ 霓虹微光四色燈號 ＋ 玻璃擬態卡片全域主題
     inject_corporate_theme()
 
+    try:
+        _render_workspace()
+    except CloudStorageError as exc:
+        st.error(str(exc))
+        st.warning("沒有切換至其他資料庫或自動填入範例。請勿以空白資料回復備份。")
+        if st.button("重新讀取企業資料", key="retry_team"):
+            st.rerun()
+
+
+def _render_workspace():
     repo = _workspace()
     if repo is None:
         return
@@ -114,12 +136,19 @@ def main() -> None:
     if not render_sidebar(repo):
         return
 
-    repo.ensure_sample_data_if_empty()
+    if not repo.is_cloud_mode:
+        repo.ensure_sample_data_if_empty()
 
     # 頁面主標題與企業漸層商務橫幅 (Hero Header Card)
     meetings_list = repo.list_meetings()
     total_actions_cnt = sum(len(m.action_items) for m in meetings_list)
     st.title("🛡️ AI 會議記錄管理 Web App")
+    if repo.is_cloud_mode:
+        if not meetings_list:
+            st.warning("雲端未回傳可見會議，請核對資料庫與讀取權限。未載入範例。")
+        else:
+            originals = sum(bool(m.raw_transcript.strip()) for m in meetings_list)
+            st.success(f"企業雲端已連線 ｜ {len(meetings_list)} 場會議 ｜ {total_actions_cnt} 項待辦 ｜ {originals} 份原文")
     render_corporate_hero_header(
         storage_mode_label=repo.storage_mode_label,
         active_model=get_gemini_model(),

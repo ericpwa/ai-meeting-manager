@@ -14,6 +14,7 @@ from src.config import (
     get_supabase_credentials,
     get_webhook_url,
     get_workspace_passcode,
+    server_database_present,
     is_line_messaging_configured,
     is_supabase_configured,
     is_valid_gemini_key_format,
@@ -68,23 +69,24 @@ def render_sidebar(repo: MeetingRepository) -> bool:
         )
         st.session_state["byok_gemini_model"] = model_choice
 
-        with st.expander("☁️ 進階：Supabase 雲端資料庫 BYOK 設定", expanded=False):
-            st.caption("未設定時自動採用本地 SQLite 雙模備援，設定後即刻切換至 Supabase PostgreSQL + JSONB。")
-            byok_supa_url = st.text_input(
-                "Supabase Project URL",
-                value=st.session_state.get("byok_supabase_url", ""),
-                placeholder="https://xxxx.supabase.co",
-            )
-            byok_supa_key = st.text_input(
-                "Supabase Anon / Service Key",
-                value=st.session_state.get("byok_supabase_key", ""),
-                type="password",
-                placeholder="eyJ...",
-            )
-            if st.button("🔄 套用資料庫連線設定", key="btn_apply_supabase"):
-                st.session_state["byok_supabase_url"] = byok_supa_url.strip()
-                st.session_state["byok_supabase_key"] = byok_supa_key.strip()
-                st.rerun()
+        if not server_database_present():
+            with st.expander("☁️ 進階：Supabase 雲端資料庫 BYOK 設定", expanded=False):
+                st.caption("未設定時自動採用本地 SQLite 雙模備援，設定後即刻切換至 Supabase PostgreSQL + JSONB。")
+                byok_supa_url = st.text_input(
+                    "Supabase Project URL",
+                    value=st.session_state.get("byok_supabase_url", ""),
+                    placeholder="https://xxxx.supabase.co",
+                )
+                byok_supa_key = st.text_input(
+                    "Supabase Anon / Service Key",
+                    value=st.session_state.get("byok_supabase_key", ""),
+                    type="password",
+                    placeholder="eyJ...",
+                )
+                if st.button("🔄 套用資料庫連線設定", key="btn_apply_supabase"):
+                    st.session_state["byok_supabase_url"] = byok_supa_url.strip()
+                    st.session_state["byok_supabase_key"] = byok_supa_key.strip()
+                    st.rerun()
 
         with st.expander("🔔 進階：跨部門催辦 Webhook & LINE BYOK 設定", expanded=False):
             st.caption("支援 Slack / Teams / Discord Webhook，以及 **LINE Messaging API（0 元輕用量每月 200 則免費推播）**。")
@@ -196,13 +198,14 @@ def render_sidebar(repo: MeetingRepository) -> bool:
                 key="dl_tpl_md_sb",
             )
 
-        # 5. 範例資料一鍵管理
-        st.divider()
-        st.markdown("### 📦 範例資料與快速體驗")
-        if st.button("🌱 重新載入跨部門範例會議", key="btn_seed_samples"):
-            loaded = repo.seed_sample_meetings(force=True)
-            st.toast(f"已成功載入/更新 {loaded} 場跨部門 RACI+SMART+QCD+T 範例會議！", icon="✅")
-            st.rerun()
+        if not repo.is_cloud_mode:
+            # 5. 範例資料一鍵管理
+            st.divider()
+            st.markdown("### 📦 範例資料與快速體驗")
+            if st.button("🌱 重新載入跨部門範例會議", key="btn_seed_samples"):
+                loaded = repo.seed_sample_meetings(force=True)
+                st.toast(f"已成功載入/更新 {loaded} 場跨部門 RACI+SMART+QCD+T 範例會議！", icon="✅")
+                st.rerun()
 
         with st.expander("📖 管理框架速查指南 (RACI / SMART / QCD+T)", expanded=False):
             st.markdown(
