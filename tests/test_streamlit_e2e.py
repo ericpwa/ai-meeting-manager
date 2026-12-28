@@ -92,6 +92,21 @@ def test_streamlit_action_item_evidence_closed_loop_and_tracker(tmp_path: Path, 
     at.button(key=f"btn_save_act_{target_uid}").click().run()
     assert len(at.exception) == 0
 
+    assert any("G2" in e.value for e in at.error)
+    at.selectbox(key=f"sel_status_{target_uid}").select("In Progress").run()
+    at.button(key=f"btn_save_act_{target_uid}").click().run()
+    def field(widgets, prefix):
+        return next(w for w in widgets if (w.key or "").startswith(prefix + "_" + target_uid + "_"))
+    field(at.text_input,"reviewer").set_value("QA")
+    field(at.text_input,"basis").set_value("逐項核對測試結果符合要求")
+    field(at.checkbox,"attest").check()
+    next(b for b in at.button if b.label=="記錄本版人工核驗" and target_uid in (b.key or "")).click().run()
+    assert not at.exception and any("本版佐證已核驗" in x.value for x in at.success)
+    at.selectbox(key=f"sel_status_{target_uid}").select("Done").run()
+    at.button(key=f"btn_save_act_{target_uid}").click().run()
+    from src.repositories.meeting_repo import MeetingRepository
+    persisted = MeetingRepository(test_db,force_local=True).get_meeting_by_id(target_uid.split("_")[0])
+    assert next(t for t in persisted.action_items if t.id=="ACT-102").status=="Done"
     # (c) 測試 Tab 3 全域行動方案追蹤看板篩選器（四色燈號、排序選項與編輯清理模式切換）
     at.selectbox(key="trk_filter_health").select("🟡 黃燈：⚠️ 治理缺口").run()
     assert len(at.exception) == 0

@@ -108,10 +108,10 @@ def test_classify_action_traffic_light_all_six_states() -> None:
     assert l5 == "🔵 藍燈"
     assert s5 == "⏳ 未完成/進行中"
 
-    # 6. ✅ 已完成 (Done) -> 🟢 綠燈
+    # 6. Legacy Done without review is pending
     l6, s6, _ = classify_action_traffic_light(_make_clean_item("Done", "2026-11-09"), ref_today)
-    assert l6 == "🟢 綠燈"
-    assert s6 == "✅ 已完成 (Done)"
+    assert l6 == "🟡 黃燈"
+    assert s6 == "⚠️ 治理缺口"
 
 
 def test_meeting_input_templates_all_four_formats() -> None:

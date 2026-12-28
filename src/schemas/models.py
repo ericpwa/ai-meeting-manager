@@ -12,7 +12,7 @@ from datetime import date, datetime
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 
 class SMARTHierarchyLevel(str, Enum):
@@ -239,6 +239,9 @@ class MeetingRecord(MeetingExtractionSchema):
         default_factory=lambda: datetime.now().isoformat(timespec="seconds"),
         description="建立時間 (ISO 8601)。",
     )
+    _stored_revision: str | None = PrivateAttr(default=None)
+    _original_items: list[dict] = PrivateAttr(default_factory=list)
+
     updated_at: str = Field(
         default_factory=lambda: datetime.now().isoformat(timespec="seconds"),
         description="最後更新時間 (ISO 8601)。",

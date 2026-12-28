@@ -44,7 +44,7 @@ def run_live_system_diagnostics(repo: MeetingRepository) -> list[dict[str, str]]
         meetings = repo.list_meetings()
         results.append(
             {
-                "查核項目": "1. 雙模資料庫讀寫與連線健康度",
+                "查核項目": "1. 資料庫讀取檢查",
                 "目前模式": repo.storage_mode_label,
                 "狀態": "✅ 正常",
                 "詳細說明": f"目前可正常讀取 {len(meetings)} 場會議記錄。",
@@ -53,7 +53,7 @@ def run_live_system_diagnostics(repo: MeetingRepository) -> list[dict[str, str]]
     except Exception as exc:
         results.append(
             {
-                "查核項目": "1. 雙模資料庫讀寫與連線健康度",
+                "查核項目": "1. 資料庫讀取檢查",
                 "目前模式": repo.storage_mode_label,
                 "狀態": "❌ 異常",
                 "詳細說明": str(exc),
@@ -129,7 +129,7 @@ def run_live_system_diagnostics(repo: MeetingRepository) -> list[dict[str, str]]
             "查核項目": "5. 會議輸入格式公版 (.xlsx/.csv/.txt/.md) 引擎",
             "目前模式": "17 欄制式公版直通車",
             "狀態": "✅ 正常" if tpl_ok else "❌ 異常",
-            "詳細說明": "公版下載與上傳 100% 零失真解析正常，無縫對齊 Tab 1 ~ Tab 4 所有管理欄位。",
+            "詳細說明": "已測試內建 CSV 公版解析。",
         }
     )
 
@@ -141,7 +141,7 @@ def run_live_system_diagnostics(repo: MeetingRepository) -> list[dict[str, str]]
             "查核項目": "6. 組織名冊同步 & 六大頁籤內容一致性",
             "目前模式": f"已納管 {len(org_depts)} 部門 / {len(org_persons)} 人員",
             "狀態": "✅ 正常" if (org_depts and org_persons and guide_ok) else "⚠️ 待確認",
-            "詳細說明": "Tab 1 萃取、Tab 2 歷史、Tab 3 看板、Tab 4 催辦、Tab 5 自檢與 Tab 6 教學 100% 對齊。",
+            "詳細說明": "檢查彙整名冊及教學文件是否存在。",
         }
     )
 
@@ -190,15 +190,15 @@ def render_deployment_view(repo: MeetingRepository) -> None:
     )
 
     sql_path = PROJECT_ROOT / "supabase" / "migrations" / "001_init_meetings.sql"
-    sql_content = sql_path.read_text(encoding="utf-8") if sql_path.exists() else "-- SQL file not found"
+    sql_content = ("begin;\n" + "\n".join(p.read_text(encoding="utf-8") for p in sorted(sql_path.parent.glob("*.sql")) if not p.name.endswith("_session_scope.sql")) + "\ncommit;") if sql_path.exists() else "-- SQL file not found"
 
     with step1:
         st.markdown(
             """
             1. 前往 [Supabase Dashboard](https://supabase.com/dashboard) 建立免費專案（Free Tier $0/月）。
             2. 點擊左側選單 **SQL Editor** ➔ **New Query**。
-            3. 複製下方完整 SQL 腳本貼上並點擊 **Run**，即可自動建立 `meetings` 資料表、`JSONB` 索引與 **Row Level Security (RLS)** 策略。
-            4. 於 **Project Settings ➔ API** 複製 `Project URL` 與 `anon public` Key。
+            3. 僅限空白專案初始化。既有正式專案請先備份，再依 README 分階段移轉，切勿重跑初始化。建立 `meetings` 資料表、`JSONB` 索引與 **Row Level Security (RLS)** 策略。
+            4. 於 **Project Settings ➔ API** 核對專案網址與既有公開金鑰。僅在後台設定。登入後再由資料庫管理員完成配對。
             """
         )
         st.download_button(
@@ -236,7 +236,7 @@ def render_deployment_view(repo: MeetingRepository) -> None:
             'GEMINI_API_KEY = "AQ.YourGoogleAuthKey_or_AIzaSyYourKeyHere"\n'
             'GEMINI_MODEL = "gemini-2.5-flash"\n\n'
             'SUPABASE_URL = "https://your-project-id.supabase.co"\n'
-            'SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."\n\n'
+            'SUPABASE_KEY = "<existing public key>"\n\n'
             '# 選填：Slack / Teams / Discord 催辦通知 Webhook\n'
             'NOTIFICATION_WEBHOOK_URL = ""\n\n'
             '# 選填：LINE Messaging API 官方推播（0 元輕用量每月 200 則免費；未填亦可直接用 0 元無上限 LINE 一鍵分享）\n'

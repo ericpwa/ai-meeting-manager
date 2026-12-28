@@ -329,7 +329,7 @@ def render_extraction_view(repo: MeetingRepository) -> None:
                 and try_parse_structured_template_text(transcript_text.strip()) is None):
             st.warning("規則備援可能含示範資料，已隔離並禁止寫入。請改用標準公版，或人工核對來源。")
             return
-        st.caption("G1 來源已鎖定 · G2 重新檢查與人工校對 · G3 儲存後讀回。新任務需獨立稽核才可結案。")
+        st.caption("G1 來源已鎖定 · G2 重新檢查與人工校對 · G3 交易內讀回，異常自動回滾。新任務需獨立稽核才可結案。")
         st.divider()
         msg = st.session_state.get("latest_extraction_msg", "")
         if st.session_state.get("latest_extraction_used_gemini"):
@@ -554,19 +554,13 @@ def _render_extraction_preview_and_save(
         if not raw_transcript.strip() or st.session_state.get("extraction_stamp") != _stamp(raw_transcript, source_type):
             st.error("G1 來源不符，請重新萃取。")
             return
-        expected = final_schema.model_dump()
         saved_record = repo.save_meeting(
             meeting=final_schema,
             raw_transcript=raw_transcript,
             source_type=source_type,
         )
         st.session_state.pop("latest_extracted_meeting", None)
-        actual = repo.get_meeting_by_id(saved_record.id)
-        if (actual is None or actual.raw_transcript != raw_transcript or actual.source_type != source_type
-                or any(getattr(actual, key) != getattr(final_schema, key) for key in expected)
-                or final_schema.model_dump() != expected):
-            st.error("G3 寫入後讀回不一致。請先進歷史會議核對，避免重複儲存。")
-            return
+        # G3 runs before commit in both stores. Never undo an unknown network outcome.
         if practice:
             st.success(f"已讀回本次練習的 {len(saved_record.action_items)} 項待辦。未存入企業資料庫。")
             return

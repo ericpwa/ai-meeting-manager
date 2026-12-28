@@ -69,24 +69,7 @@ def render_sidebar(repo: MeetingRepository) -> bool:
         )
         st.session_state["byok_gemini_model"] = model_choice
 
-        if not server_database_present():
-            with st.expander("☁️ 進階：Supabase 雲端資料庫 BYOK 設定", expanded=False):
-                st.caption("未設定時自動採用本地 SQLite 雙模備援，設定後即刻切換至 Supabase PostgreSQL + JSONB。")
-                byok_supa_url = st.text_input(
-                    "Supabase Project URL",
-                    value=st.session_state.get("byok_supabase_url", ""),
-                    placeholder="https://xxxx.supabase.co",
-                )
-                byok_supa_key = st.text_input(
-                    "Supabase Anon / Service Key",
-                    value=st.session_state.get("byok_supabase_key", ""),
-                    type="password",
-                    placeholder="eyJ...",
-                )
-                if st.button("🔄 套用資料庫連線設定", key="btn_apply_supabase"):
-                    st.session_state["byok_supabase_url"] = byok_supa_url.strip()
-                    st.session_state["byok_supabase_key"] = byok_supa_key.strip()
-                    st.rerun()
+        st.caption("資料庫只使用伺服器設定。請勿在側欄輸入工作區通行碼或資料庫金鑰。")
 
         with st.expander("🔔 進階：跨部門催辦 Webhook & LINE BYOK 設定", expanded=False):
             st.caption("支援 Slack / Teams / Discord Webhook，以及 **LINE Messaging API（0 元輕用量每月 200 則免費推播）**。")

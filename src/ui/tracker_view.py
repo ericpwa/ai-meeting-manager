@@ -20,7 +20,7 @@ from src.repositories.meeting_repo import MeetingRepository
 from src.schemas.models import MeetingRecord
 from src.services.governance import (
     classify_action_traffic_light,
-    compute_governance_metrics,
+    compute_governance_metrics, reviewed,
     get_taiwan_today,
     parse_flexible_date,
     normalize_date_str,
@@ -193,11 +193,13 @@ def render_tracker_view(repo: MeetingRepository) -> None:
     metrics = compute_governance_metrics(meetings)
     org_depts, org_persons = repo.get_org_directory(include_from_meetings=True)
 
+    checked = sum(a.status == "Done" and reviewed(a) for m in meetings for a in m.action_items)
+    st.caption(f"標記完成 {metrics['done_actions']} 項，其中本版人工核驗 {checked} 項，待複核 {metrics['done_actions']-checked} 項。")
     # 1. 頂部管理 KPI 指標卡
     k1, k2, k3, k4, k5, k6 = st.columns(6)
     k1.metric("📁 納管會議數", f"{metrics['total_meetings']} 場")
     k2.metric("🎯 總行動任務", f"{metrics['total_actions']} 項")
-    k3.metric("✅ 任務完成率", f"{metrics['completion_rate']}%", f"{metrics['done_actions']} 項已完成")
+    k3.metric("標記完成率", f"{metrics['completion_rate']}%", f"{metrics['done_actions']} 項已完成")
     k4.metric("⏰ 逾期未完任務", f"{metrics['overdue_actions']} 項")
     k5.metric("⚠️ 存在治理缺口", f"{metrics['actions_with_gaps']} 項")
     k6.metric("🛡️ 治理健康度", f"{metrics['governance_health_rate']}%")
@@ -296,7 +298,7 @@ def render_tracker_view(repo: MeetingRepository) -> None:
                     "C (成本預算)": act.qcdt.cost_budget,
                     "T (證據要求)": act.qcdt.truthfulness_req,
                     "T (已提交佐證)": act.qcdt.evidence_submitted or "尚未提交",
-                    "佐證已驗證": "✅ 是" if act.qcdt.evidence_verified else "⏳ 否",
+                    "佐證已驗證": "✅ 本版已核驗" if reviewed(act) else "⏳ 舊標記待複核" if act.qcdt.evidence_verified else "⏳ 未核驗",
                     "治理缺口數": len(act.governance_gaps),
                     "治理缺口明細": "；".join(act.governance_gaps) if act.governance_gaps else "✅ 完整合規",
                 }

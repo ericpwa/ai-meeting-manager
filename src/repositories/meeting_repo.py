@@ -8,13 +8,15 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
+from datetime import timezone
 import sqlite3
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from src.config import get_local_db_path, get_supabase_credentials, is_supabase_configured
+from src.config import get_local_db_path, get_supabase_credentials, is_supabase_configured, workspace_headers
 from src.schemas.models import (
     ActionItem,
     MeetingExtractionSchema,
@@ -27,7 +29,7 @@ from src.services.governance import (
     audit_action_item_governance,
     audit_meeting_extraction,
     parse_flexible_date,
-    validate_done_transition,
+    validate_done_transition, reviewed, reviewable,
 )
 
 ORG_DIRECTORY_RECORD_ID = "00000000-0000-0000-0000-000000000099"
@@ -324,6 +326,7 @@ class MeetingRepository:
         self._supabase_client: Any = None
         self._active_mode: str = "sqlite"
         self._last_error: str = ""
+        self.trusted_server = self.isolated = False
         self._init_storage()
 
     def _init_storage(self) -> None:
@@ -338,10 +341,26 @@ class MeetingRepository:
         if not is_supabase_configured() or not url.startswith("https://"):
             raise CloudStorageError("雲端連線設定不完整，請管理員檢查原有設定。")
         try:
-            from supabase import create_client
-            self._supabase_client = create_client(url, key)
-            self._supabase_client.table("meetings").select("id").limit(1).execute()
+            from supabase import create_client, ClientOptions
+            headers = workspace_headers(url)
+            if headers:
+                client_options = ClientOptions(headers=headers, persist_session=False, auto_refresh_token=False)
+                if hasattr(client_options, "postgrest_client_retry"):
+                    client_options.postgrest_client_retry = False
+                self._supabase_client = create_client(url, key, options=client_options)
+                info = self._supabase_client.rpc("meeting_dd_ready", {}).execute().data
+                if info.get("version") != 4:
+                    raise ValueError("unexpected version")
+                self.trusted_server = info.get("server") is True
+                self.isolated = info.get("isolated") is True
+                if self.isolated and not self.trusted_server:
+                    raise CloudStorageError("工作區配對失效。請在管理後台重新核對，資料沒有被刪除。")
+            else:
+                self._supabase_client = create_client(url, key)
+            self._supabase_client.table("meetings").select("id").eq("workspace_id","internal-default").limit(1).execute()
             self._active_mode = "supabase"
+        except CloudStorageError:
+            raise
         except Exception:
             raise CloudStorageError("無法連上原雲端資料庫，請稍後重試或檢查存取權限。") from None
 
@@ -407,6 +426,14 @@ class MeetingRepository:
         count = 0
         for sample in samples:
             if force or not self.get_meeting_by_id(sample.id):
+                for task in sample.action_items:
+                    if task.status=="Done":
+                        task.status="In Progress"
+                    task.qcdt.evidence_verified=False
+                    task.qcdt.evidence_audit_feedback=""
+                old_sample=self.get_meeting_by_id(sample.id)
+                if old_sample:
+                    sample._stored_revision, sample.created_at=old_sample.updated_at, old_sample.created_at
                 self.save_meeting(sample)
                 count += 1
         return count
@@ -415,7 +442,7 @@ class MeetingRepository:
         """將 MeetingRecord 轉換為資料庫列字典."""
         audited = audit_meeting_extraction(record)
         assert isinstance(audited, MeetingRecord)
-        now_iso = datetime.now().isoformat(timespec="seconds")
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         if not audited.created_at:
             audited.created_at = now_iso
         audited.updated_at = now_iso
@@ -451,39 +478,100 @@ class MeetingRepository:
             elif val is None:
                 data[json_field] = []
 
+        originals = deepcopy(data.get("action_items", []))
         record = MeetingRecord.model_validate(data)
+        record._stored_revision = data.get("updated_at")
+        record._original_items = originals
         audited = audit_meeting_extraction(record)
         assert isinstance(audited, MeetingRecord)
         return audited
 
+    def request_pairing(self):
+        if not self.is_cloud_mode or self.trusted_server or self.isolated:
+            return None
+        try:
+            data = self._supabase_client.rpc("meeting_dd_pair", {}).execute().data
+            return str(uuid.UUID(data["ticket"]))
+        except Exception:
+            return None
+
+    def run_guard_test(self) -> bool:
+        if not self.is_cloud_mode or not self.trusted_server:
+            return False
+        try:
+            result = self._supabase_client.rpc("meeting_dd_selftest", {}).execute().data
+            return (result.get("version") == 4 and all(result.get(k) is True for k in
+                    ("server","isolated","scope","stale","evidence","review","invalidate",
+                     "insert_rollback","update_rollback","cleanup")))
+        except Exception:
+            return False
+
+    def _atomic(self, row, revision, confirm, review=None, delete=False):
+        if not (self.trusted_server and self.isolated):
+            raise CloudStorageError("可信伺服器尚未啟用，僅可查閱。未送出寫入。")
+        args = {"p_row":row, "p_expected":revision, "p_confirm":confirm, "p_review":review, "p_delete":delete}
+        try:
+            result = self._supabase_client.rpc("meeting_dd_write", args).execute().data
+            if delete:
+                if result == confirm:
+                    return True
+                raise ValueError("unexpected receipt")
+            if not result.get("updated_at") or {k:result[k] for k in confirm} != confirm:
+                raise ValueError("unexpected receipt")
+            return self._row_to_record(result)
+        except Exception as e:
+            msg = {"P4101":"G1 已攔截來源、權限或版本衝突。請重新載入。",
+                   "P4102":"G2 已攔截未經核驗、已變更或不完整的佐證。",
+                   "P4103":"G3 交易內讀回不一致，資料庫已自動回滾。"}.get(getattr(e, "code", None))
+            raise CloudStorageError(msg or "未收到可靠的交易回執。請先在歷史紀錄核對，切勿重複提交。") from None
+
     def save_meeting(self, meeting: MeetingRecord | MeetingExtractionSchema, raw_transcript: str = "", source_type: str = "text") -> MeetingRecord:
-        """新增或覆寫儲存會議記錄 (Upsert)."""
-        if isinstance(meeting, MeetingRecord):
-            record = meeting
-            if raw_transcript and not record.raw_transcript:
-                record.raw_transcript = raw_transcript
-            if source_type != "text" and record.source_type == "text":
-                record.source_type = source_type
-        else:
-            record = MeetingRecord(
-                **meeting.model_dump(),
-                id=str(uuid.uuid4()),
-                raw_transcript=raw_transcript,
-                source_type=source_type,
-            )
+        return self._save(meeting,raw_transcript,source_type)
 
+    def _save(self, meeting, raw_transcript="", source_type="text", review=None):
+        record = (meeting.model_copy(deep=True) if isinstance(meeting, MeetingRecord)
+                  else MeetingRecord(**meeting.model_dump(),raw_transcript=raw_transcript,source_type=source_type))
+        if raw_transcript and not record.raw_transcript:
+            record.raw_transcript = raw_transcript
+        if source_type != "text" and record.source_type == "text":
+            record.source_type = source_type
+        if record.workspace_id != "internal-default" or ((record.id == ORG_DIRECTORY_RECORD_ID) != (record.source_type=="org_directory")):
+            raise CloudStorageError("G1 工作區或名冊類型不符。")
+        if self.is_cloud_mode and not (self.trusted_server and self.isolated):
+            raise CloudStorageError("雲端寫入保護中。請核對伺服器設定。")
+        revision = record._stored_revision
+        audit_meeting_extraction(record)
+        confirm = record.model_dump(exclude={"created_at","updated_at"})
         row_dict = self._record_to_row_dict(record)
-
+        # Preserve raw JSON of every untouched historic task, including older annotations.
+        original = {(a["id"],a["task_title"]): a for a in record._original_items}
+        for idx, item in enumerate(record.action_items):
+            before = original.get((item.id,item.task_title))
+            if before:
+                prev = audit_action_item_governance(ActionItem.model_validate(deepcopy(before)), index=idx+1)
+                if prev.model_dump() == item.model_dump():
+                    row_dict["action_items"][idx] = confirm["action_items"][idx] = deepcopy(before)
+        if {k:row_dict[k] for k in confirm} != confirm:
+            raise CloudStorageError("G3 儲存內容與核准稿不一致，已取消。")
         if self.is_cloud_mode:
-            try:
-                result = self._supabase_client.table("meetings").upsert(row_dict).execute()
-                if not result.data or result.data[0]["id"] != row_dict["id"]:
-                    raise ValueError("No confirmed row")
-                return self._row_to_record(result.data[0])
-            except Exception:
-                raise CloudStorageError("無法確認雲端寫入結果。請先重新查詢，避免重複儲存。") from None
+            return self._atomic(row_dict,revision,confirm,review)
 
         with self._get_sqlite_conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            old = conn.execute("select * from meetings where id=?",(record.id,)).fetchone()
+            if (old["updated_at"] if old else None) != revision or (old and old["raw_transcript"]!=record.raw_transcript):
+                raise CloudStorageError("G1 版本或來源不符。")
+            prior = self._row_to_record(old).action_items if old else []
+            for item in record.action_items:
+                prev = next((a for a in prior if (a.id,a.task_title)==(item.id,item.task_title)),None)
+                if prev == item:
+                    continue
+                same = prev and self._basis(prev)==self._basis(item)
+                if item.id==review and same and reviewed(item) and prev.status==item.status:
+                    continue
+                if item.qcdt.evidence_verified or item.qcdt.evidence_audit_feedback or item.status=="Done":
+                    if not (same and reviewed(item) and prev.qcdt==item.qcdt):
+                        raise CloudStorageError("G2 佐證未核驗，已取消交易。")
             conn.execute(
                 """
                 INSERT INTO meetings (
@@ -520,15 +608,41 @@ class MeetingRepository:
                     row_dict["updated_at"],
                 ),
             )
-            conn.commit()
+            result = dict(conn.execute("select * from meetings where id=?",(record.id,)).fetchone() or {})
+            for k in ("departments","attendees","key_decisions","action_items"):
+                if k in result:
+                    result[k]=json.loads(result[k])
+            if result != row_dict:
+                raise CloudStorageError("G3 交易內讀回不符，已自動回滾。")
+            actual = self._row_to_record(result)
+        return actual
 
-        return self._row_to_record(row_dict)
+    @staticmethod
+    def _basis(item):
+        return item.model_dump(exclude={"status":True,"governance_gaps":True,
+                               "qcdt":{"evidence_verified","evidence_audit_feedback"}})
+
+    def verify_evidence(self, meeting_id, action_id, version, name, basis, attested):
+        meeting = self.get_meeting_by_id(meeting_id)
+        if not meeting or not version or meeting.updated_at != version:
+            return False,"G1 資料已變更，請重讀。"
+        matches = [a for a in meeting.action_items if a.id==action_id]
+        if (len(matches)!=1 or not reviewable(matches[0]) or attested is not True or
+                not 2<=len(name.strip())<=60 or not 8<=len(basis.strip())<=600):
+            return False,"G2 請核對唯一任務、品質與證據要求、佐證來源、核驗人及判定依據。"
+        item = matches[0]
+        item.qcdt.evidence_verified = True
+        note = {"v":"DD4","id":action_id,"name":name.strip(),"basis":basis.strip(),
+                "at":datetime.now(timezone.utc).isoformat()}
+        item.qcdt.evidence_audit_feedback = json.dumps(note,ensure_ascii=False,separators=(",",":"))
+        self._save(meeting,review=action_id)
+        return True,"已記錄本版人工核驗。完成狀態須另行儲存。"
 
     def get_meeting_by_id(self, meeting_id: str) -> MeetingRecord | None:
         """依 ID 查詢單筆會議記錄."""
         if self.is_cloud_mode:
             try:
-                resp = self._supabase_client.table("meetings").select("*").eq("id", meeting_id).limit(1).execute()
+                resp = self._supabase_client.table("meetings").select("*").eq("workspace_id","internal-default").eq("id", meeting_id).limit(1).execute()
                 return self._row_to_record(resp.data[0]) if resp.data else None
             except Exception:
                 raise CloudStorageError("雲端紀錄暫時無法讀取。") from None
@@ -551,7 +665,7 @@ class MeetingRepository:
 
         if self.is_cloud_mode:
             try:
-                resp = self._supabase_client.table("meetings").select("*").order("meeting_date", desc=True).execute()
+                resp = self._supabase_client.table("meetings").select("*").eq("workspace_id","internal-default").order("meeting_date", desc=True).execute()
                 records = [self._row_to_record(r) for r in resp.data]
             except Exception:
                 raise CloudStorageError("雲端歷史紀錄暫時無法讀取，請先檢查連線及權限。") from None
@@ -643,11 +757,16 @@ class MeetingRepository:
             evidence_submitted if evidence_submitted is not None else target_item.qcdt.evidence_submitted
         )
 
-        if enforce_evidence_on_done and new_status == "Done":
+        if new_status == "Done":
             ok, msg = validate_done_transition(target_item, new_status, effective_evidence)
             if not ok:
                 return False, msg, meeting
 
+        if evidence_verified is not None or evidence_audit_feedback is not None:
+            return False,"G2 請使用獨立人工核驗。",meeting
+        if new_status not in {"Done","Pending","Blocked","In Progress"} or sum(a.id==action_id for a in meeting.action_items)!=1:
+            return False,"G2 任務識別或狀態不符。",meeting
+        before = self._basis(target_item)
         # 套用欄位更新
         target_item.status = new_status  # type: ignore[assignment]
         if evidence_submitted is not None:
@@ -665,10 +784,11 @@ class MeetingRepository:
             target_item.qcdt.quality_criteria = quality_criteria.strip()
         if truthfulness_req is not None:
             target_item.qcdt.truthfulness_req = truthfulness_req.strip()
-        if evidence_verified is not None:
-            target_item.qcdt.evidence_verified = evidence_verified
-        if evidence_audit_feedback is not None:
-            target_item.qcdt.evidence_audit_feedback = evidence_audit_feedback.strip()
+        if self._basis(target_item)!=before:
+            if new_status=="Done":
+                return False,"G2 內容已變更，請先儲存為未完成並重新核驗。",None
+            target_item.qcdt.evidence_verified=False
+            target_item.qcdt.evidence_audit_feedback=""
 
         # 重新執行單項治理檢核
         audit_action_item_governance(target_item)
@@ -755,12 +875,19 @@ class MeetingRepository:
             if not changed:
                 continue
 
-            if enforce_evidence_on_done and new_status == "Done":
+            if new_status == "Done":
                 ok, msg = validate_done_transition(target_item, new_status, new_ev)
                 if not ok:
                     blocked_errors.append(f"【{target_item.id}】{target_item.task_title}：{msg}")
                     continue
 
+            if (new_ev != target_item.qcdt.evidence_submitted or (new_acc and new_acc != target_item.raci.accountable)
+                    or (new_resp and new_resp != target_item.raci.responsible) or (new_due and new_due != target_item.due_date)):
+                if new_status=="Done":
+                    blocked_errors.append(f"【{target_item.id}】G2 內容已變更，請先重新核驗。")
+                    continue
+                target_item.qcdt.evidence_verified=False
+                target_item.qcdt.evidence_audit_feedback=""
             target_item.status = new_status  # type: ignore[assignment]
             target_item.qcdt.evidence_submitted = new_ev
             if new_acc:
@@ -774,6 +901,8 @@ class MeetingRepository:
             audit_action_item_governance(target_item)
             updated_count += 1
 
+        if blocked_errors:
+            return 0, ["同一場會議整批取消。", *blocked_errors], self.get_meeting_by_id(meeting_id)
         if updated_count > 0:
             saved = self.save_meeting(meeting)
             return updated_count, blocked_errors, saved
@@ -785,15 +914,17 @@ class MeetingRepository:
             return False
 
         if self.is_cloud_mode:
-            try:
-                result = self._supabase_client.table("meetings").delete().eq("id", meeting_id).execute()
-                return bool(result.data and result.data[0]["id"] == meeting_id)
-            except Exception:
-                raise CloudStorageError("無法確認雲端刪除結果，請先重新查詢。") from None
-
+            if not (self.trusted_server and self.isolated):
+                raise CloudStorageError("雲端刪除已鎖定。")
+            original = self.get_meeting_by_id(meeting_id)
+            if original is None:
+                return False
+            return self._atomic({"id":meeting_id,"workspace_id":"internal-default"},original.updated_at,
+                                {"id":meeting_id,"deleted":True},delete=True)
         with self._get_sqlite_conn() as conn:
             cur = conn.execute("DELETE FROM meetings WHERE id = ?", (meeting_id,))
-            conn.commit()
+            if conn.execute("SELECT 1 FROM meetings WHERE id=?", (meeting_id,)).fetchone():
+                raise CloudStorageError("G3 刪除後仍存在，交易已回滾。")
             return cur.rowcount > 0
 
     def delete_action_items_by_keys(
@@ -908,8 +1039,8 @@ class MeetingRepository:
         existing_depts: list[str] = []
         existing_persons: list[str] = []
 
+        dir_rec = self.get_meeting_by_id(ORG_DIRECTORY_RECORD_ID)
         if merge:
-            dir_rec = self.get_meeting_by_id(ORG_DIRECTORY_RECORD_ID)
             if dir_rec is not None:
                 existing_depts = list(dir_rec.departments)
                 existing_persons = list(dir_rec.attendees)
@@ -937,5 +1068,8 @@ class MeetingRepository:
             source_type="org_directory",
             workspace_id="internal-default",
         )
+        if dir_rec:
+            directory_record.created_at = dir_rec.created_at
+            directory_record._stored_revision = dir_rec.updated_at
         self.save_meeting(directory_record, source_type="org_directory")
         return existing_depts, existing_persons

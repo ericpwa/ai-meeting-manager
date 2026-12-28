@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import datetime
+import json
 import re
 from typing import Iterable
 
@@ -155,6 +156,9 @@ def audit_action_item_governance(item: ActionItem, index: int = 1) -> ActionItem
     if item.status == "Done" and is_vague_or_empty(item.qcdt.evidence_submitted):
         gaps.append("【T 佐證閉環缺口】任務狀態為已完成 (Done)，但尚未提交可驗證成果佐證 (Evidence)")
 
+    elif item.status == "Done" and not reviewed(item):
+        gaps.append("【T 待複核】原完成標記保留，尚未完成人工核驗。")
+
     # 去重並保留順序
     deduped_gaps: list[str] = []
     for g in gaps:
@@ -174,6 +178,26 @@ def audit_meeting_extraction(extraction: MeetingExtractionSchema | MeetingRecord
     return extraction
 
 
+def reviewable(item: ActionItem) -> bool:
+    """Traceability check only. Never infers that the evidence is true."""
+    q = item.qcdt
+    text = q.evidence_submitted.strip()
+    return (not any(is_vague_or_empty(x) for x in (q.quality_criteria, q.truthfulness_req, text))
+            and len(text) >= 8 and bool(re.search(r"https?://\S+|[0-9]", text, re.I)))
+
+
+def reviewed(item: ActionItem) -> bool:
+    q = item.qcdt
+    if not (q.evidence_verified and reviewable(item) and q.evidence_audit_feedback.startswith('{"v":"DD4",')):
+        return False
+    try:
+        note = json.loads(q.evidence_audit_feedback)
+        return (note["v"] == "DD4" and note["id"] == item.id and len(note["name"].strip()) >= 2
+                and len(note["basis"].strip()) >= 8 and datetime.datetime.fromisoformat(note["at"]).tzinfo is not None)
+    except (AttributeError, TypeError, KeyError, ValueError):
+        return False
+
+
 def validate_done_transition(item: ActionItem, new_status: str, new_evidence: str) -> tuple[bool, str]:
     """當使用者欲將待辦事項狀態更新為 Done 時，檢核 QCD+T 之 T (Truthfulness/Evidence) 閉環條件.
 
@@ -189,7 +213,9 @@ def validate_done_transition(item: ActionItem, new_status: str, new_evidence: st
             False,
             "⚠️ 依據 QCD+T 管理框架之「T (Truthfulness/Evidence)」原則，將任務標記為「已完成 (Done)」前，必須填寫具體的成果佐證（例如：交付文件連結、PR 編號、測試數據或驗收紀錄）。",
         )
-    return True, "✅ 已提供成果佐證 (T)，符合結案閉環要求。"
+    if cleaned_evidence != item.qcdt.evidence_submitted or not reviewed(item):
+        return False, "G2 已攔截。請先以未完成狀態儲存佐證，再核驗這一版，最後才可選 Done。"
+    return True, "✅ 本版佐證已經人工核驗。"
 
 
 def get_taiwan_now() -> datetime.datetime:
@@ -395,7 +421,7 @@ def classify_action_traffic_light(
         return "🔴 紅燈", "🛑 執行受阻 (Blocked)", "🔴 紅燈｜🛑 執行受阻 (Blocked)"
 
     # 3. 治理缺口 -> 黃燈
-    if act.governance_gaps:
+    if act.governance_gaps or (act.status == "Done" and not reviewed(act)):
         return "🟡 黃燈", "⚠️ 治理缺口", "🟡 黃燈｜⚠️ 治理缺口"
 
     # 4. 即將到期 (3日內) -> 黃燈
@@ -441,7 +467,7 @@ def compute_governance_metrics(
             if act.governance_gaps:
                 gaps_count += 1
 
-            if act.qcdt.evidence_verified or (act.status == "Done" and not is_vague_or_empty(act.qcdt.evidence_submitted)):
+            if reviewed(act):
                 verified_evidence_count += 1
 
             # 統一透過彈性日期解析引擎檢查是否逾期（相容 Excel 斜線/時間戳/民國年等所有日期格式）
