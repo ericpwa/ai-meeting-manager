@@ -421,7 +421,7 @@ def classify_action_traffic_light(
         return "🔴 紅燈", "🛑 執行受阻 (Blocked)", "🔴 紅燈｜🛑 執行受阻 (Blocked)"
 
     # 3. 治理缺口 -> 黃燈
-    if act.governance_gaps:
+    if act.governance_gaps or (act.status == "Done" and not reviewed(act)):
         return "🟡 黃燈", "⚠️ 治理缺口", "🟡 黃燈｜⚠️ 治理缺口"
 
     # 4. 即將到期 (3日內) -> 黃燈

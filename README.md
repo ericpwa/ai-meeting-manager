@@ -30,7 +30,7 @@
 
 3. **雙模資料持久化引擎 (`src/repositories/meeting_repo.py`)**
    - **Supabase Cloud 模式**：設定 `SUPABASE_URL` 與 `SUPABASE_KEY` 後自動連線 Supabase `meetings` 資料表（`action_items` 採用 `JSONB` 格式儲存並建立 GIN 索引與 RLS 策略）。
-   - **Local SQLite 自動備援模式**：未設定雲端憑證時自動切換至本地 `data/local_meetings.db`，確保零成本開箱即用與 100% 無人值守自動化測試。
+   - **SQLite** 限獨立本機或練習模式。雲端失敗時停止。
 
 ---
 
@@ -49,6 +49,13 @@ cd /Users/wenanpan/.gemini/antigravity/scratch/ai-meeting-manager
 ```
 
 ### 3. 部署至 Supabase + Streamlit Community Cloud (0 元方案)
-1. 於 Supabase SQL Editor 執行 [`supabase/migrations/001_init_meetings.sql`](supabase/migrations/001_init_meetings.sql) 完成 `meetings` 表、JSONB 索引與 RLS 建置。
+1. 新建專案依序執行 migrations 目錄內的初始化、交易、角色與配對腳本。既有專案先備份，跳過初始化。最後的 session_scope 必須等待配對核准。
 2. 將本專案推送至 GitHub，並於 Streamlit Community Cloud 綁定儲存庫（主程式路徑設為 `app.py`）。
-3. 於 Streamlit Cloud `Settings -> Secrets` 填入 `GEMINI_API_KEY`, `SUPABASE_URL`, `SUPABASE_KEY`，或直接透過介面左側邊欄之 **BYOK 金鑰輸入框** 動態注入使用。
+3. 後台保留 SUPABASE_URL、SUPABASE_KEY 和 WORKSPACE_PASSCODE，無須資料庫管理金鑰。解鎖後申請配對，由資料庫管理員核對正式站隨機識別碼後，僅核准該筆。執行 session_scope 和隔離測試，確認未配對的連線查無任何列、無法寫入。
+
+## R4 管理員核對
+
+- 先確認舊版完整備份可還原。配對窗口僅限導入或更換通行碼時短暫開放。核准前必須在已解鎖的正式站核對隨機識別碼。不得僅依時間、最新申請或資料庫內的候選清單核准。
+- 後端僅使用既有設定。配對資訊只核准一個共用工作區，無個人身分驗證。通行碼更換後須重新配對。禁止記錄或公開後端請求標頭。
+- 核准後套用 session_scope 以結束申請、啟用資料列隔離，再執行 supabase/tests/meeting_guard.sql 與登入後自檢。雲端異常應暫停寫入，勿恢復寬鬆權限。
+- 佐證預檢僅供建議。先儲存未完成版本，人工比對原件與品質標準、署名及記錄依據，再選 Done。歷史標記保留，另列待複核。讀回不同會在同一交易內回滾，未收到交易結果應先回查。

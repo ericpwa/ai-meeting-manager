@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from src.config import get_local_db_path, get_supabase_credentials, is_supabase_configured, server_key_installed
+from src.config import get_local_db_path, get_supabase_credentials, is_supabase_configured, workspace_headers
 from src.schemas.models import (
     ActionItem,
     MeetingExtractionSchema,
@@ -341,15 +341,26 @@ class MeetingRepository:
         if not is_supabase_configured() or not url.startswith("https://"):
             raise CloudStorageError("雲端連線設定不完整，請管理員檢查原有設定。")
         try:
-            from supabase import create_client
-            self._supabase_client = create_client(url, key)
-            if server_key_installed():
+            from supabase import create_client, ClientOptions
+            headers = workspace_headers(url)
+            if headers:
+                client_options = ClientOptions(headers=headers, persist_session=False, auto_refresh_token=False)
+                if hasattr(client_options, "postgrest_client_retry"):
+                    client_options.postgrest_client_retry = False
+                self._supabase_client = create_client(url, key, options=client_options)
                 info = self._supabase_client.rpc("meeting_dd_ready", {}).execute().data
-                if info.get("server") is not True or info.get("version") != 4:
-                    raise ValueError("untrusted")
-                self.trusted_server, self.isolated = True, info.get("isolated") is True
+                if info.get("version") != 4:
+                    raise ValueError("unexpected version")
+                self.trusted_server = info.get("server") is True
+                self.isolated = info.get("isolated") is True
+                if self.isolated and not self.trusted_server:
+                    raise CloudStorageError("工作區配對失效。請在管理後台重新核對，資料沒有被刪除。")
+            else:
+                self._supabase_client = create_client(url, key)
             self._supabase_client.table("meetings").select("id").eq("workspace_id","internal-default").limit(1).execute()
             self._active_mode = "supabase"
+        except CloudStorageError:
+            raise
         except Exception:
             raise CloudStorageError("無法連上原雲端資料庫，請稍後重試或檢查存取權限。") from None
 
@@ -475,6 +486,15 @@ class MeetingRepository:
         assert isinstance(audited, MeetingRecord)
         return audited
 
+    def request_pairing(self):
+        if not self.is_cloud_mode or self.trusted_server or self.isolated:
+            return None
+        try:
+            data = self._supabase_client.rpc("meeting_dd_pair", {}).execute().data
+            return str(uuid.UUID(data["ticket"]))
+        except Exception:
+            return None
+
     def run_guard_test(self) -> bool:
         if not self.is_cloud_mode or not self.trusted_server:
             return False
@@ -487,7 +507,7 @@ class MeetingRepository:
             return False
 
     def _atomic(self, row, revision, confirm, review=None, delete=False):
-        if not self.trusted_server:
+        if not (self.trusted_server and self.isolated):
             raise CloudStorageError("可信伺服器尚未啟用，僅可查閱。未送出寫入。")
         args = {"p_row":row, "p_expected":revision, "p_confirm":confirm, "p_review":review, "p_delete":delete}
         try:
@@ -517,7 +537,7 @@ class MeetingRepository:
             record.source_type = source_type
         if record.workspace_id != "internal-default" or ((record.id == ORG_DIRECTORY_RECORD_ID) != (record.source_type=="org_directory")):
             raise CloudStorageError("G1 工作區或名冊類型不符。")
-        if self.is_cloud_mode and not self.trusted_server:
+        if self.is_cloud_mode and not (self.trusted_server and self.isolated):
             raise CloudStorageError("雲端寫入保護中。請核對伺服器設定。")
         revision = record._stored_revision
         audit_meeting_extraction(record)
@@ -894,7 +914,7 @@ class MeetingRepository:
             return False
 
         if self.is_cloud_mode:
-            if not self.trusted_server:
+            if not (self.trusted_server and self.isolated):
                 raise CloudStorageError("雲端刪除已鎖定。")
             original = self.get_meeting_by_id(meeting_id)
             if original is None:

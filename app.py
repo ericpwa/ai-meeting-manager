@@ -145,10 +145,17 @@ def _render_workspace():
     st.title("🛡️ AI 會議記錄管理 Web App")
     if repo.is_cloud_mode:
         if not repo.trusted_server:
-            st.warning("資料庫權限移轉中，目前僅供查閱。請管理員在 Streamlit Secrets 核對 MEETING_SERVER_KEY。")
+            st.warning("正在移轉權限，僅供查閱。若尚未配對，請由管理員申請配對並在資料庫核對識別碼。")
+            if st.button("取得工作區配對識別碼", key="pair_dd4"):
+                st.session_state["_pair_receipt"] = repo.request_pairing()
+            if "_pair_receipt" in st.session_state:
+                if st.session_state["_pair_receipt"]:
+                    st.text("配對識別碼 " + st.session_state["_pair_receipt"])
+                else:
+                    st.error("配對窗口尚未開放或已關閉，請管理員核對。")
         else:
             if repo.isolated:
-                st.caption("R4 · 伺服器連線已驗證 · 匿名及一般帳號無資料表權限")
+                st.caption("R4 · 伺服器連線已驗證 · 已啟用工作區資料列隔離")
             else:
                 st.warning("R4 · 伺服器連線已驗證，資料表權限尚待切換。")
             if st.button("執行三道閘門自檢（僅暫存測試資料）", key="run_dd4"):
@@ -156,6 +163,8 @@ def _render_workspace():
                     st.success("G1 權限與版本 · G2 佐證核驗 · G3 新增與更新回滾全部通過，測試資料已清除。")
                 else:
                     st.error("自檢未通過。請核對資料庫權限及交易版本。")
+        if st.button("重新核對工作區連線", key="probe_dd4"):
+            st.rerun()
         if not meetings_list:
             st.warning("雲端未回傳可見會議，請核對資料庫與讀取權限。未載入範例。")
         else:

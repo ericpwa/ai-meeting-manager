@@ -160,18 +160,22 @@ def _server_database() -> tuple[str, str]:
     def configured(key: str) -> str:
         return os.environ.get(key, "").strip() or _get_st_secret(key)
     url = configured("SUPABASE_URL").rstrip("/")
-    trusted = configured("MEETING_SERVER_KEY")
-    if trusted:
-        # Only trust the server-configured project URL, never allow user overrides or redirects to other hosts.
-        import re
-        if not re.fullmatch(r"https://[a-z0-9]{20}\.supabase\.co", url):
-            return "", "invalid-origin"
-        return url, trusted
     return url, configured("SUPABASE_KEY")
 
 
-def server_key_installed() -> bool:
-    return bool(os.environ.get("MEETING_SERVER_KEY", "").strip() or _get_st_secret("MEETING_SERVER_KEY"))
+def workspace_headers(url: str) -> dict[str, str]:
+    """Only the configured server may carry this credential. Never put it in UI state or links."""
+    import hashlib
+    import re
+    if not _has_streamlit_context() or _get_st_session_state().get("_workspace_mode") != "team":
+        return {}
+    if not re.fullmatch(r"https://[a-z0-9]{20}\.supabase\.co", url) or url != _server_database()[0]:
+        return {}
+    password = get_workspace_passcode()
+    if not password:
+        return {}
+    proof = hashlib.pbkdf2_hmac("sha256", password.encode(), ("meeting-dd4:" + url).encode(), 600000)
+    return {"x-meeting-session": proof.hex()}
 
 
 def server_database_present() -> bool:
@@ -184,11 +188,7 @@ def get_supabase_credentials() -> tuple[str, str]:
     state = _get_st_session_state()
     if _has_streamlit_context() and state.get("_workspace_mode") != "team":
         return "", ""
-    server = _server_database()
-    if any(server):
-        return server
-    return (str(state.get("byok_supabase_url", "")).strip(),
-            str(state.get("byok_supabase_key", "")).strip())
+    return _server_database()
 
 
 def is_supabase_configured() -> bool:
