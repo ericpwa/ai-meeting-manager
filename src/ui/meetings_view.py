@@ -9,7 +9,7 @@ import streamlit as st
 from src.repositories.meeting_repo import MeetingRepository
 from src.schemas.models import ActionItem, MeetingRecord
 from src.services.ai_service import audit_action_evidence
-from src.services.governance import classify_action_traffic_light, normalize_date_str
+from src.services.governance import classify_action_traffic_light, normalize_date_str, reviewed
 from src.ui.theme import render_action_governance_strip
 
 
@@ -112,7 +112,7 @@ def render_meetings_view(repo: MeetingRepository) -> None:
         total_cnt = len(meeting.action_items)
         gap_cnt = sum(len(a.governance_gaps) for a in meeting.action_items)
 
-        badge_str = f"📅 {normalize_date_str(meeting.meeting_date) or meeting.meeting_date} ｜ 🎯 完成度 {done_cnt}/{total_cnt}"
+        badge_str = f"📅 {normalize_date_str(meeting.meeting_date) or meeting.meeting_date} ｜ 🎯 標記完成 {done_cnt}/{total_cnt}"
         if gap_cnt > 0:
             badge_str += f" ｜ ⚠️ {gap_cnt} 項治理缺口待補齊"
         else:
@@ -198,7 +198,7 @@ def _render_batch_quick_update_panel(repo: MeetingRepository, meeting: MeetingRe
         st.markdown("##### ⚡ 一鍵批次更新工作台（連續編輯多項任務不重整頁面，改完後按一次儲存）")
         st.caption(
             "💡 可直接在下表連續調整多筆任務之 **執行狀態**、**A (最終當責者)**、**R (實際執行者)**、**截止日 (D)** 與 **T (已提交成果佐證)**；"
-            "編輯過程完全不會跳頁重整，完成後點擊 **「⚡ 一鍵批次更新本場會議所有修改」** 即可一次寫入（改為 `Done` 仍嚴格檢核必填 T 佐證）。"
+            "編輯過程完全不會跳頁重整，完成後點擊 **「⚡ 一鍵批次更新本場會議所有修改」** 即可一次寫入（單場整批儲存。Done 須先在單筆卡片人工核驗，任何一項未通過則本批不寫入）。"
         )
 
         batch_rows = []
@@ -301,7 +301,7 @@ def _render_action_item_card(repo: MeetingRepository, meeting: MeetingRecord, ac
                 "勾選完成 (Done)",
                 value=(act.status == "Done"),
                 key=f"chk_done_{uid}",
-                help="勾選後請確認下方已填寫 T (成果佐證)，再點擊『儲存更新』完成閉環。",
+                help="先儲存佐證，人工核驗後再勾選完成並儲存。",
             )
 
         render_action_governance_strip(act, light_color, gov_status)
@@ -382,11 +382,14 @@ def _render_action_item_card(repo: MeetingRepository, meeting: MeetingRecord, ac
                 key=f"inp_evidence_{uid}",
             )
 
-            if act.qcdt.evidence_audit_feedback:
-                if act.qcdt.evidence_verified:
-                    st.success(act.qcdt.evidence_audit_feedback)
-                else:
-                    st.warning(act.qcdt.evidence_audit_feedback)
+            if reviewed(act):
+                note = json.loads(act.qcdt.evidence_audit_feedback)
+                st.success("本版佐證已核驗")
+                st.text(f"{note['name']} · {note['at']}\n{note['basis']}")
+            elif act.status == "Done" or act.qcdt.evidence_verified:
+                st.caption("保留舊版狀態，尚無本版人工核驗紀錄。")
+                if act.qcdt.evidence_audit_feedback:
+                    st.text(act.qcdt.evidence_audit_feedback)
 
             btn_c1, btn_c2 = st.columns([1.5, 2])
             with btn_c1:
@@ -413,27 +416,35 @@ def _render_action_item_card(repo: MeetingRepository, meeting: MeetingRecord, ac
                         st.error(msg)
 
             with btn_c2:
-                if st.button("🤖 AI 稽核成果佐證 (比對 T 佐證 vs Q 品質條件)", key=f"btn_audit_ev_{uid}"):
+                if st.button("佐證預檢建議（不核准）", key=f"btn_audit_ev_{uid}"):
                     st.session_state["meetings_active_id"] = meeting.id
                     parsed_resp = [r.strip() for r in new_resp.split(",") if r.strip()]
                     temp_item = act.model_copy(deep=True)
                     temp_item.qcdt.quality_criteria = new_q
                     temp_item.qcdt.truthfulness_req = new_t_req
                     audit_res, _ = audit_action_evidence(temp_item, new_evidence)
-                    feedback_str = f"{'✅ 通過' if audit_res.is_verified else '⚠️ 待補強'} (評分 {audit_res.audit_score}/100)：{audit_res.feedback}"
-                    repo.update_action_item(
-                        meeting_id=meeting.id,
-                        action_id=act.id,
-                        new_status=new_status if (new_status != "Done" or audit_res.is_verified) else act.status,
-                        evidence_submitted=new_evidence,
-                        accountable=new_acc,
-                        responsible=parsed_resp,
-                        due_date=new_due,
-                        quality_criteria=new_q,
-                        truthfulness_req=new_t_req,
-                        evidence_verified=audit_res.is_verified,
-                        evidence_audit_feedback=feedback_str,
-                        enforce_evidence_on_done=False,
-                    )
-                    st.session_state.pop(f"batch_editor_{meeting.id}", None)
-                    st.rerun()
+                    st.info(f"僅供參考，沒有寫入或核准。建議分數 {audit_res.audit_score}/100")
+                    st.text(audit_res.feedback)
+
+            st.caption("① 儲存未完成的任務與佐證（至少 8 字，含文件編號、數據或網址）。② 查閱原件，記錄核驗。③ 再選 Done 儲存。變更佐證或驗收條件需重新核驗。")
+            if act.qcdt.evidence_submitted and not reviewed(act):
+                locked = (new_evidence.strip() != act.qcdt.evidence_submitted or new_q.strip() != act.qcdt.quality_criteria
+                          or new_t_req.strip() != act.qcdt.truthfulness_req or new_due.strip() != act.due_date
+                          or new_acc.strip() != act.raci.accountable or new_resp != ", ".join(act.raci.responsible))
+                version = f"{uid}_{meeting.updated_at}"
+                with st.form(f"review_{version}", clear_on_submit=True):
+                    st.text("本次核對已儲存的佐證\n" + act.qcdt.evidence_submitted)
+                    reviewer = st.text_input("核驗人（自行署名）",max_chars=60,key=f"reviewer_{version}")
+                    reason = st.text_input("依據與核對結果（至少 8 字）",max_chars=600,key=f"basis_{version}")
+                    attest = st.checkbox("我已查閱原件並確認符合本項品質及證據要求",key=f"attest_{version}")
+                    decision = st.form_submit_button("記錄本版人工核驗",disabled=locked)
+                if locked:
+                    st.caption("尚有編輯內容未儲存，請先以未完成狀態儲存。")
+                if decision and not locked:
+                    ok, msg = repo.verify_evidence(meeting.id, act.id, meeting.updated_at, reviewer, reason, attest)
+                    if ok:
+                        st.session_state["meetings_active_id"] = meeting.id
+                        st.toast(msg)
+                        st.rerun()
+                    else:
+                        st.error(msg)

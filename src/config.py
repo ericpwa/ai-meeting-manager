@@ -159,7 +159,19 @@ def get_candidate_gemini_models(preferred: str | None = None) -> list[str]:
 def _server_database() -> tuple[str, str]:
     def configured(key: str) -> str:
         return os.environ.get(key, "").strip() or _get_st_secret(key)
-    return configured("SUPABASE_URL"), configured("SUPABASE_KEY")
+    url = configured("SUPABASE_URL").rstrip("/")
+    trusted = configured("MEETING_SERVER_KEY")
+    if trusted:
+        # Only trust the server-configured project URL, never allow user overrides or redirects to other hosts.
+        import re
+        if not re.fullmatch(r"https://[a-z0-9]{20}\.supabase\.co", url):
+            return "", "invalid-origin"
+        return url, trusted
+    return url, configured("SUPABASE_KEY")
+
+
+def server_key_installed() -> bool:
+    return bool(os.environ.get("MEETING_SERVER_KEY", "").strip() or _get_st_secret("MEETING_SERVER_KEY"))
 
 
 def server_database_present() -> bool:

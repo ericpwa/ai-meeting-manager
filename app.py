@@ -38,12 +38,12 @@ def _workspace():
     required = get_workspace_passcode()
     state = st.session_state
     mode = state.get("_workspace_mode")
-    if (mode is None and len(state)) or (mode and state.get("_entry_version") != 3):
+    if (mode is None and len(state)) or (mode and state.get("_entry_version") != 4):
         _clear_workspace()
         st.rerun()
-    state["_entry_version"] = 3
+    state["_entry_version"] = 4
     state.setdefault("_workspace_mode", "locked")
-    st.sidebar.caption("企業工作區 · 2026.12.28 R3")
+    st.sidebar.caption("企業工作區 · 2026.12.28 R4")
 
     if mode == "team":
         expected = hmac.digest(state.get("_salt", b""), required.encode(), "sha256")
@@ -90,7 +90,7 @@ def _workspace():
     if submitted:
         if hmac.compare_digest(code.encode(), required.encode()):
             _clear_workspace()
-            state["_entry_version"] = 3
+            state["_entry_version"] = 4
             state["_workspace_mode"] = "team"
             state["_salt"] = secrets.token_bytes(32)
             state["_authorization"] = hmac.digest(state["_salt"], required.encode(), "sha256")
@@ -144,6 +144,18 @@ def _render_workspace():
     total_actions_cnt = sum(len(m.action_items) for m in meetings_list)
     st.title("🛡️ AI 會議記錄管理 Web App")
     if repo.is_cloud_mode:
+        if not repo.trusted_server:
+            st.warning("資料庫權限移轉中，目前僅供查閱。請管理員在 Streamlit Secrets 核對 MEETING_SERVER_KEY。")
+        else:
+            if repo.isolated:
+                st.caption("R4 · 伺服器連線已驗證 · 匿名及一般帳號無資料表權限")
+            else:
+                st.warning("R4 · 伺服器連線已驗證，資料表權限尚待切換。")
+            if st.button("執行三道閘門自檢（僅暫存測試資料）", key="run_dd4"):
+                if repo.run_guard_test():
+                    st.success("G1 權限與版本 · G2 佐證核驗 · G3 新增與更新回滾全部通過，測試資料已清除。")
+                else:
+                    st.error("自檢未通過。請核對資料庫權限及交易版本。")
         if not meetings_list:
             st.warning("雲端未回傳可見會議，請核對資料庫與讀取權限。未載入範例。")
         else:

@@ -76,7 +76,12 @@ def test_repository_crud_and_sample_seeding(tmp_path: Path) -> None:
     assert ok_fail is False
     assert "Truthfulness/Evidence" in msg_fail
 
-    # 測試提供具體佐證 T 後，將狀態改為 Done 成功持久化
+    evidence = "pytest 執行完畢，100% PASSED (Log #881)"
+    assert not repo.update_action_item(saved.id,"ACT-999","Done",evidence,enforce_evidence_on_done=False)[0]
+    ok, _, staged = repo.update_action_item(saved.id,"ACT-999","Pending",evidence)
+    assert ok
+    assert repo.verify_evidence(saved.id,"ACT-999",staged.updated_at,"QA","比對原始報告全部符合要求",True)[0]
+    # 由已核驗版本結案
     ok_pass, msg_pass, updated_rec = repo.update_action_item(
         meeting_id=saved.id,
         action_id="ACT-999",
@@ -147,34 +152,15 @@ def test_batch_update_and_safe_deletion_protect_existing_data(tmp_path: Path) ->
     )
     saved = repo.save_meeting(schema)
 
-    # 1. 一鍵批次更新：ACT-01 (index=0) 改為 Done 並附上 T 佐證（成功）；ACT-02 (index=1) 改為 Done 但缺 T 佐證（攔截）
-    updated_n, blocked_msgs, updated_m = repo.batch_update_meeting_action_items(
-        meeting_id=saved.id,
-        updates=[
-            {
-                "item_index": 0,
-                "action_id": "ACT-01",
-                "status": "Done",
-                "evidence_submitted": "已提交驗收報告 https://internal/report/1",
-                "due_date": "2026-11-21",
-            },
-            {
-                "item_index": 1,
-                "action_id": "ACT-02",
-                "status": "Done",
-                "evidence_submitted": "",
-            },
-        ],
-        enforce_evidence_on_done=True,
-    )
-    assert updated_n == 1
-    assert len(blocked_msgs) == 1
-    assert "ACT-02" in blocked_msgs[0]
-    assert updated_m is not None
-    assert updated_m.action_items[0].status == "Done"
-    assert updated_m.action_items[0].due_date == "2026-11-21"
-    assert updated_m.action_items[1].status == "In Progress"  # 未被錯誤改為 Done
-    assert updated_m.action_items[2].status == "Pending"  # 同 ID 副本未被誤蓋
+    # No partial write, including an attempted switch via the old flag.
+    updates = [{"item_index":0,"action_id":"ACT-01","status":"In Progress","due_date":"2026-11-21"},
+               {"item_index":1,"action_id":"ACT-02","status":"Done","evidence_submitted":"報告 #1200 僅文字"}]
+    n, errors, rec = repo.batch_update_meeting_action_items(saved.id,updates,enforce_evidence_on_done=False)
+    assert n==0 and any("ACT-02" in e for e in errors)
+    assert repo.get_meeting_by_id(saved.id).action_items[0].status=="Pending"
+    n, errors, rec = repo.batch_update_meeting_action_items(saved.id,updates[:1])
+    assert n==1 and not errors and rec.action_items[0].status=="In Progress"
+    assert rec.action_items[0].due_date=="2026-11-21" and rec.action_items[2].status=="Pending"
 
     # 2. 精準刪除第 3 項重複副本 (index=2, id="ACT-01")，確認第 1 項 (index=0) 完整保留
     del_act_cnt, del_m_cnt, del_msg = repo.delete_action_items_by_keys(
@@ -187,7 +173,7 @@ def test_batch_update_and_safe_deletion_protect_existing_data(tmp_path: Path) ->
     reloaded = repo.get_meeting_by_id(saved.id)
     assert reloaded is not None
     assert len(reloaded.action_items) == 2
-    assert reloaded.action_items[0].status == "Done"
+    assert reloaded.action_items[0].status == "In Progress"
 
     # 3. 驗證系統組織名冊紀錄絕不可被刪除
     assert repo.delete_meeting(ORG_DIRECTORY_RECORD_ID) is False

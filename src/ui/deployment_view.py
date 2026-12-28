@@ -190,15 +190,15 @@ def render_deployment_view(repo: MeetingRepository) -> None:
     )
 
     sql_path = PROJECT_ROOT / "supabase" / "migrations" / "001_init_meetings.sql"
-    sql_content = sql_path.read_text(encoding="utf-8") if sql_path.exists() else "-- SQL file not found"
+    sql_content = ("begin;\n" + "\n".join(p.read_text(encoding="utf-8") for p in sorted(sql_path.parent.glob("*.sql"))) + "\ncommit;") if sql_path.exists() else "-- SQL file not found"
 
     with step1:
         st.markdown(
             """
             1. 前往 [Supabase Dashboard](https://supabase.com/dashboard) 建立免費專案（Free Tier $0/月）。
             2. 點擊左側選單 **SQL Editor** ➔ **New Query**。
-            3. 複製下方完整 SQL 腳本貼上並點擊 **Run**，即可自動建立 `meetings` 資料表、`JSONB` 索引與 **Row Level Security (RLS)** 策略。
-            4. 於 **Project Settings ➔ API** 複製 `Project URL` 與 `anon public` Key。
+            3. 僅在新建空白專案執行下方完整 SQL。既有正式專案請先備份並依分階段流程移轉，即可自動建立 `meetings` 資料表、`JSONB` 索引與 **Row Level Security (RLS)** 策略。
+            4. 於 **Project Settings ➔ API** 核對專案網址及既有伺服器金鑰。只放入後台 Secrets，切勿輸入前台。
             """
         )
         st.download_button(
@@ -236,7 +236,7 @@ def render_deployment_view(repo: MeetingRepository) -> None:
             'GEMINI_API_KEY = "AQ.YourGoogleAuthKey_or_AIzaSyYourKeyHere"\n'
             'GEMINI_MODEL = "gemini-2.5-flash"\n\n'
             'SUPABASE_URL = "https://your-project-id.supabase.co"\n'
-            'SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."\n\n'
+            'MEETING_SERVER_KEY = "<existing secret key>"\n\n'
             '# 選填：Slack / Teams / Discord 催辦通知 Webhook\n'
             'NOTIFICATION_WEBHOOK_URL = ""\n\n'
             '# 選填：LINE Messaging API 官方推播（0 元輕用量每月 200 則免費；未填亦可直接用 0 元無上限 LINE 一鍵分享）\n'

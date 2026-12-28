@@ -106,8 +106,7 @@ def test_done_status_requires_truthfulness_evidence() -> None:
     ok_valid, msg_valid = validate_done_transition(
         item, "Done", "已完成掃描，0 高風險弱點，報告連結：https://internal.sec/report/99"
     )
-    assert ok_valid is True
-    assert "✅" in msg_valid
+    assert not ok_valid and "G2" in msg_valid
 
 
 def test_full_meeting_audit_and_metrics() -> None:
@@ -143,4 +142,4 @@ def test_full_meeting_audit_and_metrics() -> None:
         ],
     )
     audited = audit_meeting_extraction(schema)
-    assert len(audited.action_items[0].governance_gaps) == 0
+    assert any("待複核" in gap for gap in audited.action_items[0].governance_gaps)

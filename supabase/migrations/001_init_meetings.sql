@@ -39,7 +39,7 @@ BEGIN
     NEW.updated_at = NOW();
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SET search_path='';
 
 DROP TRIGGER IF EXISTS trg_meetings_updated_at ON public.meetings;
 CREATE TRIGGER trg_meetings_updated_at
@@ -52,47 +52,7 @@ CREATE TRIGGER trg_meetings_updated_at
 -- ==============================================================================
 ALTER TABLE public.meetings ENABLE ROW LEVEL SECURITY;
 
--- [Phase 1 預設啟用] 企業內部單一共享工作區策略
--- 允許持有專案 Anon/Service Key 之內部應用端進行跨部門會議讀寫與任務更新
-DROP POLICY IF EXISTS "Phase1_Internal_Shared_Select" ON public.meetings;
-CREATE POLICY "Phase1_Internal_Shared_Select"
-    ON public.meetings
-    FOR SELECT
-    USING (true);
-
-DROP POLICY IF EXISTS "Phase1_Internal_Shared_Insert" ON public.meetings;
-CREATE POLICY "Phase1_Internal_Shared_Insert"
-    ON public.meetings
-    FOR INSERT
-    WITH CHECK (true);
-
-DROP POLICY IF EXISTS "Phase1_Internal_Shared_Update" ON public.meetings;
-CREATE POLICY "Phase1_Internal_Shared_Update"
-    ON public.meetings
-    FOR UPDATE
-    USING (true)
-    WITH CHECK (true);
-
-DROP POLICY IF EXISTS "Phase1_Internal_Shared_Delete" ON public.meetings;
-CREATE POLICY "Phase1_Internal_Shared_Delete"
-    ON public.meetings
-    FOR DELETE
-    USING (true);
-
--- ==============================================================================
--- [Phase 2 SaaS 上市預備策略] (升級至多租戶/個人隔離時，停用上方 Phase 1 Policy 並啟用下方策略)
--- ==============================================================================
-/*
-CREATE POLICY "Phase2_SaaS_Tenant_Isolation"
-    ON public.meetings
-    FOR ALL
-    TO authenticated
-    USING (
-        created_by = auth.uid()
-        OR workspace_id = (auth.jwt() ->> 'workspace_id')
-    )
-    WITH CHECK (
-        created_by = auth.uid()
-        OR workspace_id = (auth.jwt() ->> 'workspace_id')
-    );
-*/
+-- Fresh installations stay closed until server access is configured.
+revoke all on table public.meetings from public,anon,authenticated;
+grant select,insert,update,delete on table public.meetings to service_role;
+revoke all on function public.handle_updated_at() from public,anon,authenticated;
